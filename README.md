@@ -11,7 +11,7 @@ A production-oriented security operations platform for multi-network monitoring,
 - Recharts SOC visualization
 - JWT authentication and role-ready API boundary
 
-## Quick start
+## Quick Start
 
 ```bash
 docker compose up --build
@@ -33,13 +33,13 @@ npm run dev
 
 Copy `.env.example` to `.env` before production deployment and replace every default secret.
 
-## API smoke tests
+## API Smoke Tests
 
 ```bash
 curl http://localhost:8000/api/health
 curl http://localhost:8000/api/dashboard
 ```
 
-## Safety and scope
+## Safety and Scope
 
 The included detections use synthetic/demo data and controlled event APIs. Automated response is modeled with approval and status changes; it does not execute OS firewall or endpoint commands. Real network sensors, Suricata/Zeek ingestion, and Keycloak integration should be deployed through approved infrastructure adapters.
