@@ -100,20 +100,39 @@ class IncidentStatusUpdate(BaseModel):
 
 class DecoyCreate(BaseModel):
     network_id: str
-    name: str
-    asset_type: str
+    name: str = Field(min_length=1, max_length=120)
+    asset_type: str = Field(min_length=1, max_length=60)
+    location: str | None = Field(default=None, max_length=400)
+    device_id: str | None = None
+    token: str | None = Field(default=None, max_length=40)
 
 
 class DecoyOut(BaseModel):
     id: str
     network_id: str
+    network_name: str | None = None
+    device_id: str | None = None
+    device_name: str | None = None
     name: str
     asset_type: str
     status: str
     access_count: int
     is_isolated: bool
+    location: str | None = None
+    last_accessed_at: datetime | None = None
+    last_accessed_by: str | None = None
+    last_access_kind: str | None = None
+    created_at: datetime
 
-    model_config = {"from_attributes": True}
+
+class DecoyAccess(BaseModel):
+    kind: Literal["read", "modified", "deleted"] = "read"
+    process: str | None = Field(default=None, max_length=260)
+    user: str | None = Field(default=None, max_length=200)
+    count: int = Field(default=1, ge=1, le=100000)
+    device_id: str | None = None
+    source_ip: str | None = Field(default=None, max_length=45)
+    simulated: bool = False
 
 
 class LoginRequest(BaseModel):

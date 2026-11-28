@@ -5,6 +5,8 @@ What it reports (all from your own machine / your own network):
   * devices seen in the local ARP table (first scan = baseline, later arrivals = "new_device" events)
   * outbound traffic volume per interval (psutil network counters)
   * failed Windows logons (Security log, event 4625) -- needs an Administrator shell
+  * decoy (honeytoken) files: synthetic bait files in a folder; opening, changing or deleting one raises a critical
+    alert with the process and account responsible (opening needs an Administrator shell; see decoys.py)
 
 Config via environment variables:
   SENTINEL_API   default http://localhost:8000
@@ -12,6 +14,10 @@ Config via environment variables:
   SENTINEL_NETWORK   network name to create/use   (default "Home LAN")
   SENTINEL_CIDR      e.g. 192.168.1.0/24          (default "192.168.1.0/24")
   SENTINEL_INTERVAL  seconds between scans         (default 30)
+  SENTINEL_DECOYS    1 to plant and watch decoy files, 0 to turn off  (default 1)
+  SENTINEL_DECOY_DIR folder for the decoys         (default ~/Documents/Sentinel_Decoys)
+  SENTINEL_DECOY_INTERVAL  seconds between decoy checks   (default 5)
+  SENTINEL_DECOY_IGNORE    extra process names to ignore, comma separated (e.g. backupagent.exe)
 """
 from __future__ import annotations
 
@@ -30,6 +36,9 @@ import xml.etree.ElementTree as ET
 
 import psutil
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from decoys import DecoyManager, enable_file_auditing, read_audit_events  # noqa: E402
+
 API = os.environ.get("SENTINEL_API", "http://localhost:8000").rstrip("/")
 USER = os.environ.get("SENTINEL_USER", "admin")
 PASSWORD = os.environ.get("SENTINEL_PASSWORD", "")
@@ -37,6 +46,11 @@ NETWORK_NAME = os.environ.get("SENTINEL_NETWORK", "Home LAN")
 CIDR = os.environ.get("SENTINEL_CIDR", "192.168.1.0/24")
 INTERVAL = int(os.environ.get("SENTINEL_INTERVAL", "30"))
 MIN_TRAFFIC_BYTES = 1 * 1024 * 1024  # only report intervals with >= 1 MB outbound
+DECOYS_ENABLED = os.environ.get("SENTINEL_DECOYS", "1") != "0"
+DECOY_DIR = os.environ.get("SENTINEL_DECOY_DIR") or os.path.join(os.path.expanduser("~"), "Documents", "Sentinel_Decoys")
+DECOY_INTERVAL = int(os.environ.get("SENTINEL_DECOY_INTERVAL", "5"))
+DECOY_IGNORE = {p for p in os.environ.get("SENTINEL_DECOY_IGNORE", "").split(",") if p.strip()}
+DECOY_STATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "decoy_state.json")
 
 ARP_RE = re.compile(r"(\d{1,3}(?:\.\d{1,3}){3}).*?([0-9a-fA-F]{2}(?:[:-][0-9a-fA-F]{2}){5})")
 
@@ -131,6 +145,53 @@ def failed_logons_since(last_record: int) -> tuple[list[dict], int]:
     return events, newest
 
 
+class DecoyWatcher:
+    """Plants decoy files, registers them with the API and reports every touch."""
+
+    def __init__(self, client: Client, network_id: str, host_id: str) -> None:
+        self.client = client
+        self.host_id = host_id
+        self.manager = DecoyManager(DECOY_DIR, DECOY_STATE, ignored=DECOY_IGNORE, own_pid=os.getpid())
+        files = self.manager.provision()
+        for decoy in files:
+            registered = client.request("POST", "/api/decoys", {
+                "network_id": network_id, "name": decoy.name, "asset_type": decoy.asset_type,
+                "location": decoy.path, "device_id": host_id, "token": decoy.token,
+            })
+            decoy.decoy_id = registered["id"]
+        log(f"decoys: {len(files)} armed in {DECOY_DIR}")
+        self.audit_on, message = enable_file_auditing(DECOY_DIR, [d.path for d in files])
+        if self.audit_on:
+            log("decoys: file-open detection ON (Windows file auditing)")
+        else:
+            log(f"decoys: file-open detection OFF ({message}). Changes and deletions are still detected.")
+        self.record = read_audit_events(0)[1] if self.audit_on else 0  # skip history
+
+    def poll(self) -> None:
+        hits, newest = [], self.record
+        if self.audit_on:
+            events, newest = read_audit_events(self.record)
+            hits = self.manager.hits_from_events(events)
+        audited = {h.decoy.name for h in hits if h.kind in ("modified", "deleted")}
+        hits += self.manager.check_tamper(skip=audited)
+        restore = []
+        for hit in hits:
+            if not hit.decoy.decoy_id:
+                continue
+            self.client.request("POST", f"/api/decoys/{hit.decoy.decoy_id}/access", {
+                "kind": hit.kind, "process": hit.process, "user": hit.user, "count": hit.count,
+                "device_id": self.host_id, "source_ip": local_ip(),
+            })
+            log(f"DECOY {hit.kind.upper()}: {hit.decoy.name} by {hit.process or 'unknown'}"
+                f"{' (' + hit.user + ')' if hit.user else ''}" + (f" x{hit.count}" if hit.count > 1 else ""))
+            if hit.kind in ("modified", "deleted"):
+                restore.append(hit.decoy)
+        self.record = newest  # only after everything was reported, so a failed report is retried
+        for decoy in restore:
+            self.manager.restore(decoy)
+            log(f"decoys: restored clean copy of {decoy.name}")
+
+
 def main() -> int:
     if not PASSWORD:
         print("Set SENTINEL_PASSWORD (the ADMIN_PASSWORD from .env).", file=sys.stderr)
@@ -164,9 +225,17 @@ def main() -> int:
     last_record = 0
     _, last_record = failed_logons_since(0)  # skip historical failures
 
+    watcher = DecoyWatcher(client, network_id, host_id) if DECOYS_ENABLED else None
+    next_scan = time.time() + INTERVAL
     while True:
-        time.sleep(INTERVAL)
+        time.sleep(DECOY_INTERVAL if watcher else INTERVAL)
         try:
+            if watcher:
+                watcher.poll()
+                if time.time() < next_scan:
+                    continue
+            next_scan = time.time() + INTERVAL
+
             # 0) heartbeat: keeps "online" status and IPs current for everything we can see
             seen = scan_arp()
             beat = [{"mac_address": mac, "ip_address": ip} for mac, ip in seen.items()]

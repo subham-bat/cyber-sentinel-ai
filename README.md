@@ -11,7 +11,7 @@ A security operations dashboard that monitors networks and devices, scores secur
 | Networks page (live counts, add network) | Working |
 | Devices page (filter, trust, rename, type, online status) | Working |
 | Collector (this PC + LAN ARP table, new devices, outbound traffic, failed Windows logons) | Working |
-| Decoy assets and incident containment (API only) | Working, no page yet |
+| Honeypots page + decoy files (planted bait files; detects open, change and delete with the program and account responsible; auto-restores) | Working |
 | Live Threats page (filters, evidence, investigate, contain, release) | Working |
 | Other sidebar tabs | Placeholders, marked "Not built yet" |
 
@@ -35,6 +35,16 @@ python collector.py
 
 VS Code users can run the same steps from Ctrl+Shift+P, "Tasks: Run Task" (tasks 1 to 9).
 
+## Decoy (honeytoken) files
+
+When the collector starts it plants four synthetic bait files in `Documents\Sentinel_Decoys` (fake passwords, VPN login, cloud keys, database dump) and registers them on the Honeypots page. Run the collector as Administrator to also detect files being **opened**; without it, changes and deletions are still caught. To try it, use VS Code task 10 or:
+
+```powershell
+powershell -File scripts/test_decoys.ps1 -Action read     # or modify / delete
+```
+
+Settings: `SENTINEL_DECOYS=0` turns decoys off, `SENTINEL_DECOY_DIR` moves the folder, `SENTINEL_DECOY_IGNORE=backupagent.exe` ignores a trusted program. Antivirus and the search indexer are ignored by default.
+
 ## Tests
 
 ```powershell
@@ -42,7 +52,9 @@ docker compose build backend
 docker compose run --rm --no-deps -v "${PWD}/backend/tests:/app/tests" backend python -m pytest -q tests
 ```
 
-The tests use a throwaway SQLite file and real login. They never touch your Postgres data.
+Collector tests (decoy detection, no Docker needed; `pip install pytest` once): `python -m pytest -q collector/tests`
+
+The backend tests use a throwaway SQLite file and real login. They never touch your Postgres data.
 
 ## Testing detections
 

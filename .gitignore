@@ -8,3 +8,5 @@ node_modules/
 dist/
 
 results/
+
+collector/decoy_state.json

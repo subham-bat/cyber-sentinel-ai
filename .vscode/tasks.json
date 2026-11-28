@@ -6,6 +6,17 @@
       "type": "promptString",
       "description": "ADMIN_PASSWORD from .env",
       "password": true
+    },
+    {
+      "id": "decoyAction",
+      "type": "pickString",
+      "description": "What should the test do to a decoy file?",
+      "options": [
+        "read",
+        "modify",
+        "delete"
+      ],
+      "default": "read"
     }
   ],
   "tasks": [
@@ -70,6 +81,18 @@
       "label": "9. Run backend tests",
       "type": "shell",
       "command": "docker compose build backend; docker compose run --rm --no-deps -v \"${workspaceFolder}/backend/tests:/app/tests\" backend python -m pytest -q tests",
+      "problemMatcher": []
+    },
+    {
+      "label": "10. Decoy test (read / modify / delete)",
+      "type": "shell",
+      "command": "powershell -NoProfile -File scripts/test_decoys.ps1 -Action ${input:decoyAction}",
+      "problemMatcher": []
+    },
+    {
+      "label": "11. Run collector tests",
+      "type": "shell",
+      "command": "pip install pytest -q; python -m pytest -q -p no:cacheprovider collector/tests",
       "problemMatcher": []
     }
   ]

@@ -31,11 +31,11 @@ export async function api<T>(path: string): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-export async function apiSend<T>(method: "POST" | "PATCH", path: string, body: unknown): Promise<T> {
+export async function apiSend<T>(method: "POST" | "PATCH" | "DELETE", path: string, body?: unknown): Promise<T> {
   const response = await fetch(path, {
     method,
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${getToken() ?? ""}` },
-    body: JSON.stringify(body),
+    body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (response.status === 401) {
     setToken(null);
@@ -50,5 +50,6 @@ export async function apiSend<T>(method: "POST" | "PATCH", path: string, body: u
     } catch { /* keep default message */ }
     throw new Error(message);
   }
+  if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
 }

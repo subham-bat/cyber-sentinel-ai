@@ -142,3 +142,15 @@ td { padding:9px 12px;border-bottom:1px solid #18232b;white-space:nowrap }
 .action-row button.danger { border-color:#7a3a3a;background:#2b1919;color:#f0a0a0 }.action-row button:disabled { opacity:.5;cursor:default }
 .muted { color:#71818d;font-size:12px;margin:0 }.fine { font-size:10px;margin-top:12px }
 @media(max-width:1050px){.threat-layout{grid-template-columns:1fr}.detail-panel{position:static}}
+
+/* ---- Honeypots ---- */
+.notice { padding:14px 18px;margin-bottom:12px;font-size:12px;line-height:1.6;color:#9db0ba }.notice strong { color:#dce8ed }
+.table-panel { margin-bottom:12px }
+td small.path { display:block;max-width:300px;overflow:hidden;text-overflow:ellipsis;margin-top:2px;color:#71818d }
+.two-col { display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;align-items:start }
+.two-col .form-panel { margin-top:0 }
+.panel-head.pad { padding:16px 18px 0 }
+.activity { display:flex;flex-direction:column;padding-bottom:6px }
+.activity-row { display:grid;grid-template-columns:4px minmax(0,1fr) auto 38px;gap:12px;align-items:center;padding:10px 18px;border-bottom:1px solid #18232b }
+.page-summary strong.bad { color:#e8757f }
+@media(max-width:1050px){.two-col{grid-template-columns:1fr}}

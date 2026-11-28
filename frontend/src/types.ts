@@ -67,3 +67,21 @@ export type IncidentDetail = Incident & {
   factors: string[];
   evidence: Record<string, unknown>;
 };
+
+export type Decoy = {
+  id: string;
+  network_id: string;
+  network_name: string | null;
+  device_id: string | null;
+  device_name: string | null;
+  name: string;
+  asset_type: string;
+  status: "active" | "triggered" | "tampered" | "missing";
+  access_count: number;
+  is_isolated: boolean;
+  location: string | null;
+  last_accessed_at: string | null;
+  last_accessed_by: string | null;
+  last_access_kind: "read" | "modified" | "deleted" | null;
+  created_at: string;
+};

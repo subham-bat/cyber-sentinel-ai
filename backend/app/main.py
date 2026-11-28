@@ -10,10 +10,12 @@ from sqlalchemy.orm import Session
 
 from .config import settings
 from .database import Base, engine, get_db
+from .decoy_logic import GROUP_WINDOW_MINUTES, KINDS, incident_title, merge_evidence, new_incident_fields
+from .migrate import ensure_columns
 from .models import DecoyAsset, Device, Incident, IncidentStatus, Network, SecurityEvent, Severity
 from .risk import classify_risk, score_event
 from .schemas import (
-    DecoyCreate, DecoyOut, DeviceCreate, DeviceOut, DeviceUpdate, EventCreate,
+    DecoyAccess, DecoyCreate, DecoyOut, DeviceCreate, DeviceOut, DeviceUpdate, EventCreate,
     HeartbeatRequest, IncidentOut, IncidentStatusUpdate, LoginRequest, NetworkCreate, NetworkOut, NetworkSummary,
 )
 from .security import create_access_token, require_user
@@ -22,6 +24,8 @@ from .seed import seed_demo
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     Base.metadata.create_all(bind=engine)
+    for column in ensure_columns(engine, Base.metadata):
+        print(f"migration: added column {column}", flush=True)
     if settings.demo_seed:
         db = next(get_db())
         try:
@@ -347,44 +351,134 @@ def contain_incident(incident_id: str, db: Session = Depends(get_db), _user: str
     return {"id": incident.id, "status": incident.status.value, "action": "containment approved"}
 
 
+def decoy_out(decoy: DecoyAsset, network: Network | None, device: Device | None) -> DecoyOut:
+    return DecoyOut(
+        id=decoy.id, network_id=decoy.network_id, network_name=network.name if network else None,
+        device_id=decoy.device_id, device_name=device.name if device else None,
+        name=decoy.name, asset_type=decoy.asset_type, status=decoy.status, access_count=decoy.access_count,
+        is_isolated=decoy.is_isolated, location=decoy.location, last_accessed_at=decoy.last_accessed_at,
+        last_accessed_by=decoy.last_accessed_by, last_access_kind=decoy.last_access_kind, created_at=decoy.created_at,
+    )
+
+
+def decoy_response(db: Session, decoy: DecoyAsset) -> DecoyOut:
+    return decoy_out(decoy, db.get(Network, decoy.network_id), db.get(Device, decoy.device_id) if decoy.device_id else None)
+
+
 @app.get("/api/decoys", response_model=list[DecoyOut])
 def list_decoys(db: Session = Depends(get_db), _user: str = Depends(require_user)):
-    return db.query(DecoyAsset).all()
+    networks = {n.id: n for n in db.query(Network).all()}
+    devices = {d.id: d for d in db.query(Device).all()}
+    return [decoy_out(d, networks.get(d.network_id), devices.get(d.device_id))
+            for d in db.query(DecoyAsset).order_by(DecoyAsset.created_at.desc()).all()]
 
 
 @app.post("/api/decoys", response_model=DecoyOut, status_code=201)
 def create_decoy(payload: DecoyCreate, db: Session = Depends(get_db), _user: str = Depends(require_user)):
     if not db.get(Network, payload.network_id):
         raise HTTPException(status_code=404, detail="Network not found")
-    decoy = DecoyAsset(**payload.model_dump())
-    db.add(decoy)
+    if payload.device_id and not db.get(Device, payload.device_id):
+        raise HTTPException(status_code=404, detail="Device not found")
+    # Idempotent: file decoys per network + location (collector restarts), manual decoys per network + name.
+    if payload.location:
+        existing = db.query(DecoyAsset).filter(
+            DecoyAsset.network_id == payload.network_id, DecoyAsset.location == payload.location).first()
+    else:
+        existing = db.query(DecoyAsset).filter(
+            DecoyAsset.network_id == payload.network_id, DecoyAsset.name == payload.name,
+            DecoyAsset.location.is_(None)).first()
+    if existing:
+        for field, value in payload.model_dump().items():
+            if value is not None:
+                setattr(existing, field, value)
+        decoy = existing
+    else:
+        decoy = DecoyAsset(**payload.model_dump())
+        db.add(decoy)
     db.commit()
     db.refresh(decoy)
-    return decoy
+    return decoy_response(db, decoy)
 
 
 @app.post("/api/decoys/{decoy_id}/access")
-def record_decoy_access(decoy_id: str, db: Session = Depends(get_db), _user: str = Depends(require_user)):
+def record_decoy_access(decoy_id: str, payload: DecoyAccess | None = None, db: Session = Depends(get_db), _user: str = Depends(require_user)):
+    """A decoy was opened, modified or deleted. Repeat hits within a short window extend one incident."""
+    payload = payload or DecoyAccess()
     decoy = db.get(DecoyAsset, decoy_id)
     if not decoy:
         raise HTTPException(status_code=404, detail="Decoy not found")
-    decoy.access_count += 1
-    event = SecurityEvent(
-        network_id=decoy.network_id,
-        event_type="decoy_access",
-        metadata_json=json.dumps({"decoy_asset": decoy.name}),
-        risk_score=35,
-    )
-    db.add(event)
-    db.add(Incident(
-        network_id=decoy.network_id,
-        title=f"Decoy asset accessed: {decoy.name}",
-        description="An unauthorized process or identity accessed an isolated synthetic asset.",
-        category="Deception",
-        severity=Severity.CRITICAL,
-        risk_score=92,
-        mitre_technique="T1555",
-        evidence=json.dumps({"asset": decoy.name}),
+    device = db.get(Device, payload.device_id or decoy.device_id) if (payload.device_id or decoy.device_id) else None
+    meta = KINDS[payload.kind]
+    now = utcnow()
+    now_iso = now.isoformat() + "Z"
+    who = " / ".join(x for x in (payload.process, payload.user) if x) or None
+
+    decoy.access_count += payload.count
+    decoy.status = meta["status"]
+    decoy.last_accessed_at = now
+    decoy.last_access_kind = payload.kind
+    decoy.last_accessed_by = who
+
+    db.add(SecurityEvent(
+        network_id=decoy.network_id, device_id=device.id if device else None, event_type="decoy_access",
+        source_ip=payload.source_ip, metadata_json=json.dumps({
+            "decoy_asset": decoy.name, "kind": payload.kind, "process": payload.process, "user": payload.user,
+            "count": payload.count, "simulated": payload.simulated}),
+        risk_score=meta["score"],
     ))
+    if device:
+        device.risk_score = max(device.risk_score, meta["score"])
+        if device.status != "quarantined":
+            device.status = "suspicious"
+
+    title = incident_title(payload.kind, decoy.name)
+    window_start = now - timedelta(minutes=GROUP_WINDOW_MINUTES)
+    is_simulated = Incident.evidence.contains('"simulated": true')
+    open_incident = db.query(Incident).filter(
+        Incident.status.in_(ACTIVE_STATUSES), Incident.title == title, Incident.created_at >= window_start,
+        Incident.evidence.contains(f'"decoy_id": "{decoy.id}"'),
+        is_simulated if payload.simulated else ~is_simulated,  # a test never mixes into a real incident
+    ).order_by(Incident.created_at.desc()).first()
+
+    if open_incident:
+        merged = merge_evidence(json.loads(open_incident.evidence or "{}"), count=payload.count,
+                                process=payload.process, user=payload.user, now_iso=now_iso)
+        open_incident.evidence = json.dumps(merged)
+        open_incident.risk_score = max(open_incident.risk_score, meta["score"])
+        incident = open_incident
+    else:
+        fields = new_incident_fields(
+            decoy_id=decoy.id, decoy_name=decoy.name, location=decoy.location, kind=payload.kind,
+            process=payload.process, user=payload.user, count=payload.count, simulated=payload.simulated, now_iso=now_iso)
+        incident = Incident(
+            network_id=decoy.network_id, device_id=device.id if device else None, title=fields["title"],
+            description=fields["description"], category="Deception", severity=classify_risk(fields["score"]),
+            risk_score=fields["score"], mitre_technique=fields["technique"], evidence=json.dumps(fields["evidence"]),
+        )
+        db.add(incident)
     db.commit()
-    return {"access_count": decoy.access_count, "alert": "critical"}
+    return {"access_count": decoy.access_count, "alert": classify_risk(meta["score"]),
+            "incident_id": incident.id, "grouped": open_incident is not None}
+
+
+@app.post("/api/decoys/{decoy_id}/rearm", response_model=DecoyOut)
+def rearm_decoy(decoy_id: str, db: Session = Depends(get_db), _user: str = Depends(require_user)):
+    decoy = db.get(DecoyAsset, decoy_id)
+    if not decoy:
+        raise HTTPException(status_code=404, detail="Decoy not found")
+    decoy.status = "active"
+    db.commit()
+    db.refresh(decoy)
+    return decoy_response(db, decoy)
+
+
+@app.delete("/api/decoys/{decoy_id}", status_code=204)
+def delete_decoy(decoy_id: str, db: Session = Depends(get_db), _user: str = Depends(require_user)):
+    """Remove a manual decoy record. File decoys belong to the collector; their incidents are always kept."""
+    decoy = db.get(DecoyAsset, decoy_id)
+    if not decoy:
+        raise HTTPException(status_code=404, detail="Decoy not found")
+    if decoy.location:
+        raise HTTPException(status_code=409, detail="File decoys are managed by the collector and cannot be removed here")
+    db.delete(decoy)
+    db.commit()

@@ -77,6 +77,12 @@ class DecoyAsset(Base):
     access_count: Mapped[int] = mapped_column(Integer, default=0)
     is_isolated: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
+    device_id: Mapped[str | None] = mapped_column(ForeignKey("devices.id"), nullable=True)
+    location: Mapped[str | None] = mapped_column(String(400), nullable=True)
+    token: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    last_accessed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_accessed_by: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    last_access_kind: Mapped[str | None] = mapped_column(String(20), nullable=True)
 
 
 class SecurityEvent(Base):

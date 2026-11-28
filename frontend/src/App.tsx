@@ -8,12 +8,13 @@ import {
 import {
   Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
-import type { DashboardData, Device, IncidentDetail, NetworkSummary, TrendApi, TrendPoint } from "./types";
+import type { DashboardData, Decoy, Device, IncidentDetail, NetworkSummary, TrendApi, TrendPoint } from "./types";
 import { api, AuthError, getToken, login, setToken } from "./api";
 import { parseUtc } from "./time";
 import NetworksPage from "./pages/Networks";
 import DevicesPage from "./pages/Devices";
 import ThreatsPage from "./pages/Threats";
+import HoneypotsPage from "./pages/Honeypots";
 
 const emptyDashboard: DashboardData = {
   totals: { networks: 0, devices: 0, active_incidents: 0, decoys: 0 },
@@ -98,6 +99,7 @@ function App() {
   const [incidents, setIncidents] = useState<IncidentDetail[]>([]);
   const [trend, setTrend] = useState<TrendPoint[]>([]);
   const [networks, setNetworks] = useState<NetworkSummary[]>([]);
+  const [decoys, setDecoys] = useState<Decoy[]>([]);
   const [refreshKey, setRefreshKey] = useState(0);
   const [authed, setAuthed] = useState(!!getToken());
   const [error, setError] = useState<string | null>(null);
@@ -108,18 +110,20 @@ function App() {
     let cancelled = false;
     const load = async () => {
       try {
-        const [summary, deviceData, incidentData, trendData, networkData] = await Promise.all([
+        const [summary, deviceData, incidentData, trendData, networkData, decoyData] = await Promise.all([
           api<DashboardData>("/api/dashboard"),
           api<Device[]>("/api/devices"),
           api<IncidentDetail[]>("/api/incidents"),
           api<TrendApi[]>("/api/events/trend?hours=24"),
         api<NetworkSummary[]>("/api/networks/summary"),
+        api<Decoy[]>("/api/decoys"),
         ]);
         if (cancelled) return;
         setDashboard(summary);
         setDevices(deviceData);
         setIncidents(incidentData);
         setNetworks(networkData);
+        setDecoys(decoyData);
         setTrend(trendData.map((p) => ({
           time: new Date(p.hour).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
           events: p.events,
@@ -251,6 +255,8 @@ function App() {
           <DevicesPage devices={devices} networks={networks} onChanged={refresh} />
         ) : active === "Live Threats" ? (
           <ThreatsPage incidents={incidents} onChanged={refresh} />
+        ) : active === "Honeypots" ? (
+          <HoneypotsPage decoys={decoys} networks={networks} incidents={incidents} onChanged={refresh} />
         ) : (
           <div className="content module-content">
             <article className="panel module-panel">
