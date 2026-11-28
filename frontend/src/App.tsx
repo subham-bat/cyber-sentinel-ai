@@ -8,12 +8,16 @@ import {
 import {
   Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
-import type { DashboardData, Device, Incident } from "./types";
+import type { DashboardData, Device, Incident, TrendApi, TrendPoint } from "./types";
+import { api, AuthError, getToken, login, setToken } from "./api";
 
-const fallback: DashboardData = {
-  totals: { networks: 5, devices: 20, active_incidents: 3, decoys: 3 },
-  risk_distribution: { critical: 1, high: 2, medium: 1, low: 0 },
+const emptyDashboard: DashboardData = {
+  totals: { networks: 0, devices: 0, active_incidents: 0, decoys: 0 },
+  risk_distribution: { critical: 0, high: 0, medium: 0, low: 0 },
   recent_incidents: [],
+  global_risk: 0,
+  global_risk_label: "NO DATA",
+  events_24h: 0,
 };
 
 const navItems = [
@@ -34,16 +38,6 @@ const navItems = [
   { label: "AI Assistant", icon: Bot },
 ];
 
-const trend = [
-  { time: "00:00", threats: 12, prevented: 8 },
-  { time: "04:00", threats: 18, prevented: 14 },
-  { time: "08:00", threats: 11, prevented: 9 },
-  { time: "12:00", threats: 31, prevented: 24 },
-  { time: "16:00", threats: 22, prevented: 19 },
-  { time: "20:00", threats: 35, prevented: 31 },
-  { time: "Now", threats: 26, prevented: 23 },
-];
-
 function StatCard({ label, value, detail, tone = "cyan", icon: Icon }: {
   label: string; value: number; detail: string; tone?: string; icon: typeof Shield;
 }) {
@@ -59,25 +53,85 @@ function StatCard({ label, value, detail, tone = "cyan", icon: Icon }: {
   );
 }
 
+function Login({ onDone }: { onDone: () => void }) {
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const submit = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await login(username, password);
+      onDone();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Login failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="login-shell">
+      <div className="login-card" onKeyDown={(e) => { if (e.key === "Enter") submit(); }}>
+        <div className="brand-mark"><ShieldAlert size={22} /></div>
+        <h1>CYBER SENTINEL</h1>
+        <p>Sign in to the security operations console</p>
+        <input placeholder="Username" value={username} autoFocus onChange={(e) => setUsername(e.target.value)} />
+        <input placeholder="Password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
+        {error && <span className="login-error">{error}</span>}
+        <button disabled={busy || !username || !password} onClick={submit}>{busy ? "Signing in..." : "Sign in"}</button>
+      </div>
+    </div>
+  );
+}
+
 function App() {
   const [active, setActive] = useState("Overview");
-  const [dashboard, setDashboard] = useState<DashboardData>(fallback);
+  const [dashboard, setDashboard] = useState<DashboardData>(emptyDashboard);
   const [devices, setDevices] = useState<Device[]>([]);
   const [incidents, setIncidents] = useState<Incident[]>([]);
-  const [connected, setConnected] = useState(false);
+  const [trend, setTrend] = useState<TrendPoint[]>([]);
+  const [authed, setAuthed] = useState(!!getToken());
+  const [error, setError] = useState<string | null>(null);
+  const connected = error === null;
 
   useEffect(() => {
-    Promise.all([
-      fetch("/api/dashboard").then((r) => r.ok ? r.json() : fallback),
-      fetch("/api/devices").then((r) => r.ok ? r.json() : []),
-      fetch("/api/incidents").then((r) => r.ok ? r.json() : []),
-    ]).then(([summary, deviceData, incidentData]) => {
-      setDashboard(summary);
-      setDevices(deviceData);
-      setIncidents(incidentData);
-      setConnected(true);
-    }).catch(() => setConnected(false));
-  }, []);
+    if (!authed) return;
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const [summary, deviceData, incidentData, trendData] = await Promise.all([
+          api<DashboardData>("/api/dashboard"),
+          api<Device[]>("/api/devices"),
+          api<Incident[]>("/api/incidents"),
+          api<TrendApi[]>("/api/events/trend?hours=24"),
+        ]);
+        if (cancelled) return;
+        setDashboard(summary);
+        setDevices(deviceData);
+        setIncidents(incidentData);
+        setTrend(trendData.map((p) => ({
+          time: new Date(p.hour).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+          events: p.events,
+          threats: p.threats,
+        })));
+        setError(null);
+      } catch (e) {
+        if (cancelled) return;
+        if (e instanceof AuthError) { setAuthed(false); return; }
+        setError(e instanceof Error ? e.message : "API unreachable");
+      }
+    };
+    load();
+    const timer = setInterval(load, 10000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [authed]);
+
+  const logout = () => { setToken(null); setAuthed(false); };
+
+  if (!authed) return <Login onDone={() => setAuthed(true)} />;
 
   const topDevices = [...devices].sort((a, b) => b.risk_score - a.risk_score).slice(0, 5);
 
@@ -105,8 +159,8 @@ function App() {
             <h1>{active}</h1>
           </div>
           <div className="top-actions">
-            <div className={`status ${connected ? "" : "offline"}`}><i /> {connected ? "SYSTEM ONLINE" : "DEMO MODE"}</div>
-            <button className="profile"><div>AD</div><span>Admin<br /><small>Security Operator</small></span><ChevronDown size={14} /></button>
+            <div className={`status ${connected ? "" : "offline"}`}><i /> {connected ? "SYSTEM ONLINE" : "API ERROR"}</div>
+            <button className="profile" title="Sign out" onClick={logout}><div>AD</div><span>Admin<br /><small>Security Operator</small></span><ChevronDown size={14} /></button>
           </div>
         </header>
 
@@ -114,14 +168,14 @@ function App() {
           <div className="content">
             <section className="stats-grid">
               <StatCard label="TOTAL NETWORKS" value={dashboard.totals.networks} detail="All registered" icon={NetworkIcon} />
-              <StatCard label="CONNECTED DEVICES" value={dashboard.totals.devices} detail="Across 5 networks" tone="violet" icon={Radio} />
+              <StatCard label="CONNECTED DEVICES" value={dashboard.totals.devices} detail={`Across ${dashboard.totals.networks} networks`} tone="violet" icon={Radio} />
               <StatCard label="ACTIVE THREATs" value={dashboard.totals.active_incidents} detail="Requires attention" tone="red" icon={AlertTriangle} />
               <StatCard label="DECOY ASSETS" value={dashboard.totals.decoys} detail="Synthetic & isolated" tone="amber" icon={Crosshair} />
             </section>
 
             <section className="primary-grid">
               <article className="panel threat-chart">
-                <div className="panel-head"><div><p>SECURITY ACTIVITY</p><h2>Threat detection trend</h2></div><span className="live"><i /> LIVE</span></div>
+                <div className="panel-head"><div><p>SECURITY ACTIVITY</p><h2>Threat detection trend</h2></div><span className={`live ${connected ? "" : "offline"}`}><i /> {connected ? "LIVE" : "OFFLINE"}</span></div>
                 <div className="chart">
                   <ResponsiveContainer width="100%" height="100%">
                     <AreaChart data={trend}>
@@ -141,8 +195,8 @@ function App() {
               <article className="panel risk-panel">
                 <div className="panel-head"><div><p>RISK POSTURE</p><h2>Global threat score</h2></div></div>
                 <div className="score-ring">
-                  <div className="ring"><strong>72</strong><span>/100</span></div>
-                  <span className="score-label">ELEVATED</span>
+                  <div className="ring"><strong>{dashboard.global_risk}</strong><span>/100</span></div>
+                  <span className="score-label">{dashboard.global_risk_label}</span>
                 </div>
                 <div className="risk-bars">
                   {(["critical","high","medium","low"] as const).map((level) => (
@@ -159,7 +213,7 @@ function App() {
                   {(incidents.length ? incidents : dashboard.recent_incidents).slice(0, 5).map((incident) => (
                     <div className="incident" key={incident.id}>
                       <div className={`severity ${incident.severity}`}><ShieldAlert size={17}/></div>
-                      <div><strong>{incident.title}</strong><span>{incident.category} · {incident.created_at ? new Date(incident.created_at).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"}) : "Just now"}</span></div>
+                      <div><strong>{incident.title}</strong><span>{incident.category} · {incident.created_at ? new Date(incident.created_at.endsWith("Z") ? incident.created_at : incident.created_at + "Z").toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"}) : "Just now"}</span></div>
                       <b className={incident.severity}>{incident.risk_score}</b>
                     </div>
                   ))}
@@ -175,9 +229,9 @@ function App() {
                   {topDevices.slice(0, 4).map((device) => (
                     <div key={device.id}><div className="device-icon"><Radio size={16}/></div><div><strong>{device.name}</strong><span>{device.ip_address} · {device.device_type}</span></div><div className="device-risk"><span style={{width:`${device.risk_score}%`}}/><b>{device.risk_score}</b></div></div>
                   ))}
-                  {!topDevices.length && ["LAB-LAPTOP-04","EDGE-SERVER-12","IOT-CAMERA-08","PROD-PC-21"].map((name, i) => (
-                    <div key={name}><div className="device-icon"><Radio size={16}/></div><div><strong>{name}</strong><span>10.20.0.{10+i} · {i === 2 ? "IoT Device" : "Endpoint"}</span></div><div className="device-risk"><span style={{width:`${92-i*14}%`}}/><b>{92-i*14}</b></div></div>
-                  ))}
+                  {!topDevices.length && (
+                    <div><div className="device-icon"><Radio size={16}/></div><div><strong>No devices registered</strong><span>Run the collector or POST /api/devices</span></div></div>
+                  )}
                 </div>
               </article>
             </section>
@@ -191,10 +245,10 @@ function App() {
                 <button>Configure module</button>
               </div>
               <div className="module-metrics">
-                <div><p>STATUS</p><strong className="good">OPERATIONAL</strong></div>
-                <div><p>EVENTS TODAY</p><strong>{Math.max(12, dashboard.totals.active_incidents * 7)}</strong></div>
-                <div><p>POLICY MODE</p><strong>MONITOR</strong></div>
-                <div><p>LAST CHECK</p><strong>NOW</strong></div>
+                <div><p>API STATUS</p><strong className={connected ? "good" : ""}>{connected ? "CONNECTED" : "ERROR"}</strong></div>
+                <div><p>EVENTS (24H)</p><strong>{dashboard.events_24h}</strong></div>
+                <div><p>ACTIVE INCIDENTS</p><strong>{dashboard.totals.active_incidents}</strong></div>
+                <div><p>DEVICES</p><strong>{dashboard.totals.devices}</strong></div>
               </div>
             </article>
           </div>

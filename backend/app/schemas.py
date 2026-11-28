@@ -65,6 +65,20 @@ class DecoyOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+class DeviceCreate(BaseModel):
+    network_id: str
+    name: str = Field(min_length=1, max_length=120)
+    ip_address: str = Field(max_length=45)
+    mac_address: str = Field(min_length=11, max_length=17)
+    device_type: str = "unknown"
+    is_trusted: bool = True
+
+
 class EventCreate(BaseModel):
     network_id: str
     device_id: str | None = None

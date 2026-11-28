@@ -34,6 +34,12 @@ def score_event(event_type: str, *, bytes_transferred: int = 0, failed: bool = F
     if event_type == "malicious_domain":
         score += 22
         factors.append("Known suspicious domain")
+    if event_type == "new_device":
+        score += 15
+        factors.append("New device appeared on the network")
+    if int(metadata.get("count", 0) or 0) >= 5:
+        score += 25
+        factors.append("Repeated failures in one interval (possible brute force)")
     if metadata.get("unregistered"):
         score += 10
         factors.append("Unregistered asset")

@@ -16,7 +16,13 @@ export type DashboardData = {
   };
   risk_distribution: Record<"critical" | "high" | "medium" | "low", number>;
   recent_incidents: Incident[];
+  global_risk: number;
+  global_risk_label: string;
+  events_24h: number;
 };
+
+export type TrendApi = { hour: string; events: number; threats: number };
+export type TrendPoint = { time: string; events: number; threats: number };
 
 export type Device = {
   id: string;
