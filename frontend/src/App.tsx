@@ -8,8 +8,12 @@ import {
 import {
   Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
-import type { DashboardData, Device, Incident, TrendApi, TrendPoint } from "./types";
+import type { DashboardData, Device, IncidentDetail, NetworkSummary, TrendApi, TrendPoint } from "./types";
 import { api, AuthError, getToken, login, setToken } from "./api";
+import { parseUtc } from "./time";
+import NetworksPage from "./pages/Networks";
+import DevicesPage from "./pages/Devices";
+import ThreatsPage from "./pages/Threats";
 
 const emptyDashboard: DashboardData = {
   totals: { networks: 0, devices: 0, active_incidents: 0, decoys: 0 },
@@ -91,8 +95,10 @@ function App() {
   const [active, setActive] = useState("Overview");
   const [dashboard, setDashboard] = useState<DashboardData>(emptyDashboard);
   const [devices, setDevices] = useState<Device[]>([]);
-  const [incidents, setIncidents] = useState<Incident[]>([]);
+  const [incidents, setIncidents] = useState<IncidentDetail[]>([]);
   const [trend, setTrend] = useState<TrendPoint[]>([]);
+  const [networks, setNetworks] = useState<NetworkSummary[]>([]);
+  const [refreshKey, setRefreshKey] = useState(0);
   const [authed, setAuthed] = useState(!!getToken());
   const [error, setError] = useState<string | null>(null);
   const connected = error === null;
@@ -102,16 +108,18 @@ function App() {
     let cancelled = false;
     const load = async () => {
       try {
-        const [summary, deviceData, incidentData, trendData] = await Promise.all([
+        const [summary, deviceData, incidentData, trendData, networkData] = await Promise.all([
           api<DashboardData>("/api/dashboard"),
           api<Device[]>("/api/devices"),
-          api<Incident[]>("/api/incidents"),
+          api<IncidentDetail[]>("/api/incidents"),
           api<TrendApi[]>("/api/events/trend?hours=24"),
+        api<NetworkSummary[]>("/api/networks/summary"),
         ]);
         if (cancelled) return;
         setDashboard(summary);
         setDevices(deviceData);
         setIncidents(incidentData);
+        setNetworks(networkData);
         setTrend(trendData.map((p) => ({
           time: new Date(p.hour).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
           events: p.events,
@@ -127,8 +135,9 @@ function App() {
     load();
     const timer = setInterval(load, 10000);
     return () => { cancelled = true; clearInterval(timer); };
-  }, [authed]);
+  }, [authed, refreshKey]);
 
+  const refresh = () => setRefreshKey((k) => k + 1);
   const logout = () => { setToken(null); setAuthed(false); };
 
   if (!authed) return <Login onDone={() => setAuthed(true)} />;
@@ -169,7 +178,7 @@ function App() {
             <section className="stats-grid">
               <StatCard label="TOTAL NETWORKS" value={dashboard.totals.networks} detail="All registered" icon={NetworkIcon} />
               <StatCard label="CONNECTED DEVICES" value={dashboard.totals.devices} detail={`Across ${dashboard.totals.networks} networks`} tone="violet" icon={Radio} />
-              <StatCard label="ACTIVE THREATs" value={dashboard.totals.active_incidents} detail="Requires attention" tone="red" icon={AlertTriangle} />
+              <StatCard label="ACTIVE THREATS" value={dashboard.totals.active_incidents} detail="Requires attention" tone="red" icon={AlertTriangle} />
               <StatCard label="DECOY ASSETS" value={dashboard.totals.decoys} detail="Synthetic & isolated" tone="amber" icon={Crosshair} />
             </section>
 
@@ -213,7 +222,7 @@ function App() {
                   {(incidents.length ? incidents : dashboard.recent_incidents).slice(0, 5).map((incident) => (
                     <div className="incident" key={incident.id}>
                       <div className={`severity ${incident.severity}`}><ShieldAlert size={17}/></div>
-                      <div><strong>{incident.title}</strong><span>{incident.category} · {incident.created_at ? new Date(incident.created_at.endsWith("Z") ? incident.created_at : incident.created_at + "Z").toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"}) : "Just now"}</span></div>
+                      <div><strong>{incident.title}</strong><span>{incident.category} · {incident.created_at ? parseUtc(incident.created_at).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"}) : "Just now"}</span></div>
                       <b className={incident.severity}>{incident.risk_score}</b>
                     </div>
                   ))}
@@ -236,13 +245,18 @@ function App() {
               </article>
             </section>
           </div>
+        ) : active === "Networks" ? (
+          <NetworksPage networks={networks} onChanged={refresh} />
+        ) : active === "Devices" ? (
+          <DevicesPage devices={devices} networks={networks} onChanged={refresh} />
+        ) : active === "Live Threats" ? (
+          <ThreatsPage incidents={incidents} onChanged={refresh} />
         ) : (
           <div className="content module-content">
             <article className="panel module-panel">
               <div className="module-hero">
                 <div className="module-icon">{(() => { const item = navItems.find(n => n.label === active)!; const Icon = item.icon; return <Icon size={30}/>; })()}</div>
-                <div><p>CYBER SENTINEL MODULE</p><h2>{active}</h2><span>Operational console and policy controls</span></div>
-                <button>Configure module</button>
+                <div><p>CYBER SENTINEL MODULE</p><h2>{active}</h2><span>Not built yet. This page will show real data once the module is implemented.</span></div>
               </div>
               <div className="module-metrics">
                 <div><p>API STATUS</p><strong className={connected ? "good" : ""}>{connected ? "CONNECTED" : "ERROR"}</strong></div>

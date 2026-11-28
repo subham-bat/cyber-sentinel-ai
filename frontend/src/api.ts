@@ -30,3 +30,25 @@ export async function api<T>(path: string): Promise<T> {
   if (!response.ok) throw new Error(`${path} returned ${response.status}`);
   return response.json() as Promise<T>;
 }
+
+export async function apiSend<T>(method: "POST" | "PATCH", path: string, body: unknown): Promise<T> {
+  const response = await fetch(path, {
+    method,
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${getToken() ?? ""}` },
+    body: JSON.stringify(body),
+  });
+  if (response.status === 401) {
+    setToken(null);
+    throw new AuthError("Session expired");
+  }
+  if (!response.ok) {
+    let message = `${path} returned ${response.status}`;
+    try {
+      const data = await response.json();
+      if (typeof data.detail === "string") message = data.detail;
+      else if (Array.isArray(data.detail)) message = data.detail.map((d: { msg?: string }) => d.msg).join("; ");
+    } catch { /* keep default message */ }
+    throw new Error(message);
+  }
+  return response.json() as Promise<T>;
+}

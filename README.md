@@ -1,45 +1,54 @@
 # Cyber Sentinel AI
 
-A production-oriented security operations platform for multi-network monitoring, behavioral anomaly detection, deception assets, rogue infrastructure detection, risk assessment, incident containment, and forensic visibility.
+A security operations dashboard that monitors networks and devices, scores security events, tracks decoy (honeytoken) assets, raises incidents and records containment. It runs on real data: nothing is pre-filled, and every number on screen comes from the database.
 
-## Technology
+## What is built
 
-- React 19 and TypeScript dashboard
-- FastAPI backend
-- PostgreSQL with SQLAlchemy
-- Docker Compose deployment
-- Recharts SOC visualization
-- JWT authentication and role-ready API boundary
+| Area | Status |
+| --- | --- |
+| Login (JWT), API, PostgreSQL | Working |
+| Overview dashboard (trend, risk score, incidents, top devices) | Working |
+| Networks page (live counts, add network) | Working |
+| Devices page (filter, trust, rename, type, online status) | Working |
+| Collector (this PC + LAN ARP table, new devices, outbound traffic, failed Windows logons) | Working |
+| Decoy assets and incident containment (API only) | Working, no page yet |
+| Live Threats page (filters, evidence, investigate, contain, release) | Working |
+| Other sidebar tabs | Placeholders, marked "Not built yet" |
 
-## Quick Start
+Containment only changes a status in the database. It does not block anything on the real network.
 
-```bash
-docker compose up --build
+## Run it (Windows PowerShell, Docker Desktop running)
+
+1. Copy `.env.example` to `.env` and set your own `POSTGRES_PASSWORD`, `JWT_SECRET` and `ADMIN_PASSWORD`. Keep `DEMO_SEED=false`.
+2. Start: `docker compose up -d --build`
+3. Open `http://localhost` and sign in as `admin`. The API docs are at `http://localhost:8000/docs`.
+4. Start the collector in an Administrator PowerShell (needed to read failed logons):
+
+```powershell
+cd collector
+pip install -r requirements.txt
+$env:SENTINEL_PASSWORD = "<your ADMIN_PASSWORD>"
+python collector.py
 ```
 
-Open `http://localhost`. The API is available at `http://localhost:8000/docs`.
+5. Stop: `docker compose down`. Add `-v` only if you want to wipe the database.
 
-For local development:
+VS Code users can run the same steps from Ctrl+Shift+P, "Tasks: Run Task" (tasks 1 to 9).
 
-```bash
-cd backend
-python -m pip install -r requirements.txt
-uvicorn app.main:app --reload
+## Tests
 
-cd ../frontend
-npm install
-npm run dev
+```powershell
+docker compose build backend
+docker compose run --rm --no-deps -v "${PWD}/backend/tests:/app/tests" backend python -m pytest -q tests
 ```
 
-Copy `.env.example` to `.env` before production deployment and replace every default secret.
+The tests use a throwaway SQLite file and real login. They never touch your Postgres data.
 
-## API Smoke Tests
+## Testing detections
 
-```bash
-curl http://localhost:8000/api/health
-curl http://localhost:8000/api/dashboard
-```
+- Real: generate failed logons with `1..12 | ForEach-Object { net use \\localhost\IPC$ /user:fakeuser "wrong$_" 2>$null | Out-Null }` and watch the collector.
+- Simulated: `powershell -File scripts/simulate_attacks.ps1 -Password "<your ADMIN_PASSWORD>"` sends six scripted attack events to the API. These are simulations, not real attacks, and should be labelled that way in any report.
 
-## Safety and Scope
+## Limits
 
-The included detections use synthetic/demo data and controlled event APIs. Automated response is modeled with approval and status changes; it does not execute OS firewall or endpoint commands. Real network sensors, Suricata/Zeek ingestion, and Keycloak integration should be deployed through approved infrastructure adapters.
+The collector only sees what this PC and its ARP table can see. It is not a full network sensor such as Zeek or Suricata. Risk scores are a rule-based index, not an attack probability.

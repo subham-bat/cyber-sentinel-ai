@@ -1,11 +1,22 @@
+import ipaddress
 from datetime import datetime
-from pydantic import BaseModel, Field
+from typing import Literal
+
+from pydantic import BaseModel, Field, field_validator
 
 
 class NetworkCreate(BaseModel):
     name: str = Field(min_length=2, max_length=120)
     cidr: str = Field(max_length=43)
     environment: str = "office"
+
+    @field_validator("cidr")
+    @classmethod
+    def valid_cidr(cls, value: str) -> str:
+        try:
+            return str(ipaddress.ip_network(value.strip(), strict=False))
+        except ValueError as exc:
+            raise ValueError("cidr must be a valid network such as 192.168.1.0/24") from exc
 
 
 class NetworkOut(BaseModel):
@@ -16,6 +27,20 @@ class NetworkOut(BaseModel):
     status: str
 
     model_config = {"from_attributes": True}
+
+
+class NetworkSummary(BaseModel):
+    id: str
+    name: str
+    cidr: str
+    environment: str
+    status: str  # healthy | warning | critical, computed from active incidents
+    device_count: int
+    online_devices: int
+    untrusted_devices: int
+    active_incidents: int
+    max_risk: int
+    last_seen: datetime | None
 
 
 class DeviceOut(BaseModel):
@@ -29,8 +54,24 @@ class DeviceOut(BaseModel):
     risk_score: int
     is_trusted: bool
     last_seen: datetime
+    online: bool = False
 
     model_config = {"from_attributes": True}
+
+
+class DeviceUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    device_type: str | None = Field(default=None, min_length=1, max_length=60)
+    is_trusted: bool | None = None
+
+
+class HeartbeatItem(BaseModel):
+    mac_address: str
+    ip_address: str | None = None
+
+
+class HeartbeatRequest(BaseModel):
+    devices: list[HeartbeatItem] = Field(max_length=500)
 
 
 class IncidentOut(BaseModel):
@@ -43,8 +84,18 @@ class IncidentOut(BaseModel):
     risk_score: int
     mitre_technique: str | None
     created_at: datetime
+    network_id: str | None = None
+    network_name: str | None = None
+    device_id: str | None = None
+    device_name: str | None = None
+    device_ip: str | None = None
+    device_status: str | None = None
+    factors: list[str] = Field(default_factory=list)
+    evidence: dict = Field(default_factory=dict)
 
-    model_config = {"from_attributes": True}
+
+class IncidentStatusUpdate(BaseModel):
+    status: Literal["open", "investigating", "contained", "closed"]
 
 
 class DecoyCreate(BaseModel):

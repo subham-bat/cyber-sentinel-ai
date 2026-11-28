@@ -26,10 +26,44 @@ export type TrendPoint = { time: string; events: number; threats: number };
 
 export type Device = {
   id: string;
+  network_id: string;
   name: string;
   ip_address: string;
   mac_address: string;
   device_type: string;
   status: string;
   risk_score: number;
+  is_trusted: boolean;
+  last_seen: string;
+  online: boolean;
+};
+
+export type NetworkSummary = {
+  id: string;
+  name: string;
+  cidr: string;
+  environment: string;
+  status: "healthy" | "warning" | "critical";
+  device_count: number;
+  online_devices: number;
+  untrusted_devices: number;
+  active_incidents: number;
+  max_risk: number;
+  last_seen: string | null;
+};
+
+export type IncidentStatus = "open" | "investigating" | "contained" | "closed";
+
+export type IncidentDetail = Incident & {
+  description: string;
+  status: IncidentStatus;
+  mitre_technique: string | null;
+  network_id: string | null;
+  network_name: string | null;
+  device_id: string | null;
+  device_name: string | null;
+  device_ip: string | null;
+  device_status: string | null;
+  factors: string[];
+  evidence: Record<string, unknown>;
 };

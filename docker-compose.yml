@@ -23,7 +23,7 @@ services:
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-change-me}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost}
-      DEMO_SEED: ${DEMO_SEED:-true}
+      DEMO_SEED: ${DEMO_SEED:-false}
     depends_on:
       postgres:
         condition: service_healthy

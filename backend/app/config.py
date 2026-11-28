@@ -10,7 +10,8 @@ class Settings(BaseSettings):
     admin_username: str = "admin"
     admin_password: str = "change-me"
     cors_origins: str = "http://localhost:5173"
-    demo_seed: bool = True
+    demo_seed: bool = False
+    device_online_seconds: int = 120
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

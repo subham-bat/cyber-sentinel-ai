@@ -19,8 +19,6 @@ def create_access_token(subject: str) -> str:
 
 
 def require_user(credentials: HTTPAuthorizationCredentials | None = Depends(bearer)) -> str:
-    if settings.environment != "production":
-        return "demo-admin"
     if credentials is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
     try:

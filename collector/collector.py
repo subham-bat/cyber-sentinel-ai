@@ -167,8 +167,14 @@ def main() -> int:
     while True:
         time.sleep(INTERVAL)
         try:
+            # 0) heartbeat: keeps "online" status and IPs current for everything we can see
+            seen = scan_arp()
+            beat = [{"mac_address": mac, "ip_address": ip} for mac, ip in seen.items()]
+            beat.append({"mac_address": local_mac(), "ip_address": local_ip()})
+            client.request("POST", "/api/devices/heartbeat", {"devices": beat})
+
             # 1) new devices on the LAN
-            for mac, ip in scan_arp().items():
+            for mac, ip in seen.items():
                 if mac in known:
                     continue
                 known.add(mac)

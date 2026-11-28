@@ -13,8 +13,8 @@ from .database import Base, engine, get_db
 from .models import DecoyAsset, Device, Incident, IncidentStatus, Network, SecurityEvent, Severity
 from .risk import classify_risk, score_event
 from .schemas import (
-    DecoyCreate, DecoyOut, DeviceCreate, DeviceOut, EventCreate, IncidentOut,
-    LoginRequest, NetworkCreate, NetworkOut,
+    DecoyCreate, DecoyOut, DeviceCreate, DeviceOut, DeviceUpdate, EventCreate,
+    HeartbeatRequest, IncidentOut, IncidentStatusUpdate, LoginRequest, NetworkCreate, NetworkOut, NetworkSummary,
 )
 from .security import create_access_token, require_user
 from .seed import seed_demo
@@ -40,6 +40,32 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+ACTIVE_STATUSES = [IncidentStatus.OPEN, IncidentStatus.INVESTIGATING]
+
+
+def utcnow() -> datetime:
+    """Naive UTC, matching how timestamps come back from the database."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def is_online(last_seen: datetime | None) -> bool:
+    if last_seen is None:
+        return False
+    if last_seen.tzinfo is not None:
+        last_seen = last_seen.astimezone(timezone.utc).replace(tzinfo=None)
+    return (utcnow() - last_seen).total_seconds() <= settings.device_online_seconds
+
+
+def device_out(device: Device) -> DeviceOut:
+    out = DeviceOut.model_validate(device)
+    out.online = is_online(device.last_seen)
+    return out
+
+
+def normalize_mac(mac: str) -> str:
+    return mac.strip().lower().replace("-", ":")
+
+
 @app.get("/api/health")
 def health():
     return {"status": "healthy", "service": "cyber-sentinel-api"}
@@ -59,10 +85,10 @@ def login(payload: LoginRequest):
 def dashboard(db: Session = Depends(get_db), _user: str = Depends(require_user)):
     networks = db.query(Network).count()
     devices = db.query(Device).count()
-    active_incidents = db.query(Incident).filter(Incident.status.in_([IncidentStatus.OPEN, IncidentStatus.INVESTIGATING])).count()
+    active_incidents = db.query(Incident).filter(Incident.status.in_(ACTIVE_STATUSES)).count()
     decoys = db.query(DecoyAsset).count()
     severities = Counter(row[0].value for row in db.query(Incident.severity).all())
-    active_scores = [row[0] for row in db.query(Incident.risk_score).filter(Incident.status.in_([IncidentStatus.OPEN, IncidentStatus.INVESTIGATING])).all()]
+    active_scores = [row[0] for row in db.query(Incident.risk_score).filter(Incident.status.in_(ACTIVE_STATUSES)).all()]
     since = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=24)
     events_24h = db.query(SecurityEvent).filter(SecurityEvent.created_at >= since).count()
     global_risk = max(active_scores) if active_scores else 0
@@ -101,8 +127,39 @@ def list_networks(db: Session = Depends(get_db), _user: str = Depends(require_us
     return db.query(Network).all()
 
 
+@app.get("/api/networks/summary", response_model=list[NetworkSummary])
+def network_summary(db: Session = Depends(get_db), _user: str = Depends(require_user)):
+    """One row per network with live device and incident counts."""
+    devices_by_net: dict[str, list[Device]] = {}
+    for device in db.query(Device).all():
+        devices_by_net.setdefault(device.network_id, []).append(device)
+    incidents_by_net: dict[str, list[int]] = {}
+    for net_id, score in db.query(Incident.network_id, Incident.risk_score).filter(Incident.status.in_(ACTIVE_STATUSES)):
+        if net_id:
+            incidents_by_net.setdefault(net_id, []).append(score)
+
+    rows = []
+    for network in db.query(Network).order_by(Network.name).all():
+        devices = devices_by_net.get(network.id, [])
+        scores = incidents_by_net.get(network.id, [])
+        max_risk = max(scores) if scores else 0
+        rows.append(NetworkSummary(
+            id=network.id, name=network.name, cidr=network.cidr, environment=network.environment,
+            status="critical" if max_risk >= 65 else "warning" if scores else "healthy",
+            device_count=len(devices),
+            online_devices=sum(1 for d in devices if is_online(d.last_seen)),
+            untrusted_devices=sum(1 for d in devices if not d.is_trusted),
+            active_incidents=len(scores),
+            max_risk=max_risk,
+            last_seen=max((d.last_seen for d in devices), default=None),
+        ))
+    return rows
+
+
 @app.post("/api/networks", response_model=NetworkOut, status_code=201)
 def create_network(payload: NetworkCreate, db: Session = Depends(get_db), _user: str = Depends(require_user)):
+    if db.query(Network).filter(Network.name == payload.name).first():
+        raise HTTPException(status_code=409, detail="A network with that name already exists")
     network = Network(**payload.model_dump())
     db.add(network)
     db.commit()
@@ -115,7 +172,7 @@ def list_devices(network_id: str | None = Query(default=None), db: Session = Dep
     query = db.query(Device)
     if network_id:
         query = query.filter(Device.network_id == network_id)
-    return query.order_by(Device.risk_score.desc()).all()
+    return [device_out(d) for d in query.order_by(Device.risk_score.desc(), Device.name).all()]
 
 
 @app.post("/api/devices", response_model=DeviceOut)
@@ -123,18 +180,47 @@ def register_device(payload: DeviceCreate, db: Session = Depends(get_db), _user:
     """Create or update a device, keyed by MAC address (used by sensors/collectors)."""
     if not db.get(Network, payload.network_id):
         raise HTTPException(status_code=404, detail="Network not found")
-    mac = payload.mac_address.lower()
+    mac = normalize_mac(payload.mac_address)
     device = db.query(Device).filter(Device.mac_address == mac).first()
     if device:
         device.ip_address = payload.ip_address
         device.name = payload.name
-        device.last_seen = datetime.now(timezone.utc)
+        device.last_seen = utcnow()
     else:
-        device = Device(**payload.model_dump(exclude={"mac_address"}), mac_address=mac, risk_score=0)
+        device = Device(**payload.model_dump(exclude={"mac_address"}), mac_address=mac, risk_score=0, last_seen=utcnow())
         db.add(device)
     db.commit()
     db.refresh(device)
-    return device
+    return device_out(device)
+
+
+@app.post("/api/devices/heartbeat")
+def device_heartbeat(payload: HeartbeatRequest, db: Session = Depends(get_db), _user: str = Depends(require_user)):
+    """Refresh last_seen (and IP) for devices a sensor can still see. Unknown MACs are ignored."""
+    updated = 0
+    now = utcnow()
+    for item in payload.devices:
+        device = db.query(Device).filter(Device.mac_address == normalize_mac(item.mac_address)).first()
+        if device:
+            device.last_seen = now
+            if item.ip_address:
+                device.ip_address = item.ip_address
+            updated += 1
+    db.commit()
+    return {"updated": updated}
+
+
+@app.patch("/api/devices/{device_id}", response_model=DeviceOut)
+def update_device(device_id: str, payload: DeviceUpdate, db: Session = Depends(get_db), _user: str = Depends(require_user)):
+    device = db.get(Device, device_id)
+    if not device:
+        raise HTTPException(status_code=404, detail="Device not found")
+    for field, value in payload.model_dump(exclude_unset=True).items():
+        if value is not None:
+            setattr(device, field, value)
+    db.commit()
+    db.refresh(device)
+    return device_out(device)
 
 
 @app.get("/api/events/trend")
@@ -194,9 +280,61 @@ def ingest_event(payload: EventCreate, db: Session = Depends(get_db), _user: str
     return {"id": event.id, "risk_score": score, "severity": classify_risk(score), "factors": factors}
 
 
+def incident_out(incident: Incident, network: Network | None, device: Device | None) -> IncidentOut:
+    try:
+        evidence = json.loads(incident.evidence or "{}")
+    except ValueError:
+        evidence = {}
+    return IncidentOut(
+        id=incident.id, title=incident.title, description=incident.description, category=incident.category,
+        severity=incident.severity.value, status=incident.status.value, risk_score=incident.risk_score,
+        mitre_technique=incident.mitre_technique, created_at=incident.created_at,
+        network_id=incident.network_id, network_name=network.name if network else None,
+        device_id=incident.device_id, device_name=device.name if device else None,
+        device_ip=device.ip_address if device else None, device_status=device.status if device else None,
+        factors=[f.strip() for f in incident.description.split(";") if f.strip()],
+        evidence=evidence if isinstance(evidence, dict) else {"value": evidence},
+    )
+
+
 @app.get("/api/incidents", response_model=list[IncidentOut])
 def list_incidents(db: Session = Depends(get_db), _user: str = Depends(require_user)):
-    return db.query(Incident).order_by(Incident.created_at.desc()).all()
+    networks = {n.id: n for n in db.query(Network).all()}
+    devices = {d.id: d for d in db.query(Device).all()}
+    return [
+        incident_out(i, networks.get(i.network_id), devices.get(i.device_id))
+        for i in db.query(Incident).order_by(Incident.created_at.desc()).all()
+    ]
+
+
+def apply_incident_status(db: Session, incident: Incident, new_status: IncidentStatus) -> None:
+    """Change an incident's status and keep its device's quarantine state consistent."""
+    incident.status = new_status
+    device = db.get(Device, incident.device_id) if incident.device_id else None
+    if not device:
+        return
+    if new_status == IncidentStatus.CONTAINED:
+        device.status = "quarantined"
+    elif device.status == "quarantined":
+        # Release only if no other incident still holds this device in containment.
+        still_held = db.query(Incident).filter(
+            Incident.device_id == device.id, Incident.id != incident.id,
+            Incident.status == IncidentStatus.CONTAINED,
+        ).count()
+        if not still_held:
+            device.status = "active"
+
+
+@app.post("/api/incidents/{incident_id}/status", response_model=IncidentOut)
+def set_incident_status(incident_id: str, payload: IncidentStatusUpdate, db: Session = Depends(get_db), _user: str = Depends(require_user)):
+    incident = db.get(Incident, incident_id)
+    if not incident:
+        raise HTTPException(status_code=404, detail="Incident not found")
+    apply_incident_status(db, incident, IncidentStatus(payload.status))
+    db.commit()
+    db.refresh(incident)
+    return incident_out(incident, db.get(Network, incident.network_id) if incident.network_id else None,
+                        db.get(Device, incident.device_id) if incident.device_id else None)
 
 
 @app.post("/api/incidents/{incident_id}/contain")
@@ -204,11 +342,7 @@ def contain_incident(incident_id: str, db: Session = Depends(get_db), _user: str
     incident = db.get(Incident, incident_id)
     if not incident:
         raise HTTPException(status_code=404, detail="Incident not found")
-    incident.status = IncidentStatus.CONTAINED
-    if incident.device_id:
-        device = db.get(Device, incident.device_id)
-        if device:
-            device.status = "quarantined"
+    apply_incident_status(db, incident, IncidentStatus.CONTAINED)
     db.commit()
     return {"id": incident.id, "status": incident.status.value, "action": "containment approved"}
 

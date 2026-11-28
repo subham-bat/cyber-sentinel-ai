@@ -1,0 +1,76 @@
+{
+  "version": "2.0.0",
+  "inputs": [
+    {
+      "id": "adminPassword",
+      "type": "promptString",
+      "description": "ADMIN_PASSWORD from .env",
+      "password": true
+    }
+  ],
+  "tasks": [
+    {
+      "label": "1. Start system",
+      "type": "shell",
+      "command": "docker compose up -d --build",
+      "problemMatcher": []
+    },
+    {
+      "label": "2. Health check",
+      "type": "shell",
+      "command": "Invoke-RestMethod http://localhost:8000/api/health",
+      "problemMatcher": []
+    },
+    {
+      "label": "3. Open dashboard",
+      "type": "shell",
+      "command": "Start-Process http://localhost",
+      "problemMatcher": []
+    },
+    {
+      "label": "4. Start collector",
+      "type": "shell",
+      "command": "$ip = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -like '192.168.*' -or $_.IPAddress -like '10.*' } | Select-Object -First 1).IPAddress; $env:SENTINEL_CIDR = ($ip -replace '\\.\\d+$','.0') + '/24'; python collector.py",
+      "options": {
+        "cwd": "${workspaceFolder}/collector",
+        "env": {
+          "SENTINEL_PASSWORD": "${input:adminPassword}"
+        }
+      },
+      "presentation": {
+        "panel": "dedicated"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "5. Real test: 12 failed logins",
+      "type": "shell",
+      "command": "1..12 | ForEach-Object { net use \\\\localhost\\IPC$ /user:fakeuser \"wrong$_\" 2>$null | Out-Null }; 'Done. Wait 30 seconds for the collector.'",
+      "problemMatcher": []
+    },
+    {
+      "label": "6. Simulated attacks",
+      "type": "shell",
+      "command": "powershell -NoProfile -File scripts/simulate_attacks.ps1 -Password \"${input:adminPassword}\"",
+      "problemMatcher": []
+    },
+    {
+      "label": "7. View backend logs",
+      "type": "shell",
+      "command": "docker compose logs backend --tail 40",
+      "problemMatcher": []
+    },
+    {
+      "label": "8. Stop system",
+      "type": "shell",
+      "command": "docker compose down",
+      "problemMatcher": []
+    },
+    {
+      "label": "9. Run backend tests",
+      "type": "shell",
+      "command": "docker compose build backend; docker compose run --rm --no-deps -v \"${workspaceFolder}/backend/tests:/app/tests\" backend python -m pytest -q tests",
+      "problemMatcher": []
+    }
+  ]
+}
