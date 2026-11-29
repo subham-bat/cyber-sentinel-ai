@@ -5,6 +5,8 @@ What it reports (all from your own machine / your own network):
   * devices seen in the local ARP table (first scan = baseline, later arrivals = "new_device" events)
   * outbound traffic volume per interval (psutil network counters)
   * failed Windows logons (Security log, event 4625) -- needs an Administrator shell
+  * behaviour metrics every interval (traffic rates, open connections, new remote addresses, failed logons) that
+    the backend's Anomaly AI learns from
   * decoy (honeytoken) files: synthetic bait files in a folder; opening, changing or deleting one raises a critical
     alert with the process and account responsible (opening needs an Administrator shell; see decoys.py)
 
@@ -14,6 +16,8 @@ Config via environment variables:
   SENTINEL_NETWORK   network name to create/use   (default "Home LAN")
   SENTINEL_CIDR      e.g. 192.168.1.0/24          (default "192.168.1.0/24")
   SENTINEL_INTERVAL  seconds between scans         (default 30)
+  SENTINEL_METRICS   1 to send behaviour metrics for Anomaly AI, 0 to turn off  (default 1)
+                     (a shorter SENTINEL_INTERVAL, e.g. 10, lets the model finish learning sooner)
   SENTINEL_DECOYS    1 to plant and watch decoy files, 0 to turn off  (default 1)
   SENTINEL_DECOY_DIR folder for the decoys         (default ~/Documents/Sentinel_Decoys)
   SENTINEL_DECOY_INTERVAL  seconds between decoy checks   (default 5)
@@ -38,6 +42,7 @@ import psutil
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from decoys import DecoyManager, enable_file_auditing, read_audit_events  # noqa: E402
+from metrics import SeenStore, Sampler  # noqa: E402
 
 API = os.environ.get("SENTINEL_API", "http://localhost:8000").rstrip("/")
 USER = os.environ.get("SENTINEL_USER", "admin")
@@ -46,6 +51,8 @@ NETWORK_NAME = os.environ.get("SENTINEL_NETWORK", "Home LAN")
 CIDR = os.environ.get("SENTINEL_CIDR", "192.168.1.0/24")
 INTERVAL = int(os.environ.get("SENTINEL_INTERVAL", "30"))
 MIN_TRAFFIC_BYTES = 1 * 1024 * 1024  # only report intervals with >= 1 MB outbound
+METRICS_ENABLED = os.environ.get("SENTINEL_METRICS", "1") != "0"
+SEEN_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "seen_remote_ips.json")
 DECOYS_ENABLED = os.environ.get("SENTINEL_DECOYS", "1") != "0"
 DECOY_DIR = os.environ.get("SENTINEL_DECOY_DIR") or os.path.join(os.path.expanduser("~"), "Documents", "Sentinel_Decoys")
 DECOY_INTERVAL = int(os.environ.get("SENTINEL_DECOY_INTERVAL", "5"))
@@ -226,6 +233,9 @@ def main() -> int:
     _, last_record = failed_logons_since(0)  # skip historical failures
 
     watcher = DecoyWatcher(client, network_id, host_id) if DECOYS_ENABLED else None
+    sampler = Sampler(psutil, SeenStore(SEEN_PATH)) if METRICS_ENABLED else None
+    pending_failed = 0
+    last_metrics_log = 0
     next_scan = time.time() + INTERVAL
     while True:
         time.sleep(DECOY_INTERVAL if watcher else INTERVAL)
@@ -277,6 +287,21 @@ def main() -> int:
                     "metadata_json": {"count": len(failures), "users": sorted({f["user"] for f in failures})},
                 })
                 log(f"{len(failures)} failed logons -> risk {result['risk_score']}")
+            pending_failed += len(failures)
+
+            # 4) behaviour metrics for Anomaly AI
+            if sampler:
+                sample = sampler.sample(INTERVAL, pending_failed)
+                answer = client.request("POST", "/api/metrics", {"device_id": host_id, "network_id": network_id, **sample})
+                pending_failed = 0
+                if answer.get("flagged"):
+                    log(f"ANOMALY risk {answer['risk']}: {(answer.get('reasons') or ['unusual behaviour'])[0]}")
+                elif answer.get("status") == "learning" and answer["samples"] - last_metrics_log >= 10:
+                    last_metrics_log = answer["samples"]
+                    log(f"anomaly model: learning {answer['samples']}/{answer['needed']} samples")
+                elif answer.get("status") == "active" and last_metrics_log != -1:
+                    last_metrics_log = -1
+                    log("anomaly model: active, watching for unusual behaviour")
         except (urllib.error.URLError, OSError) as exc:
             log(f"API unreachable, will retry: {exc}")
 

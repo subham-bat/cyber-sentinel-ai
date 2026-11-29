@@ -99,3 +99,28 @@ class SecurityEvent(Base):
     metadata_json: Mapped[str] = mapped_column(Text, default="{}")
     risk_score: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class MetricSample(Base):
+    """One interval of a device's behaviour, as measured by the collector, plus what the Anomaly AI made of it."""
+
+    __tablename__ = "metric_samples"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    device_id: Mapped[str] = mapped_column(ForeignKey("devices.id"), index=True)
+    network_id: Mapped[str | None] = mapped_column(ForeignKey("networks.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, index=True, default=lambda: datetime.now(timezone.utc))
+    interval_seconds: Mapped[int] = mapped_column(Integer)
+    bytes_sent_ps: Mapped[float] = mapped_column(Float)
+    bytes_recv_ps: Mapped[float] = mapped_column(Float)
+    packets_sent_ps: Mapped[float] = mapped_column(Float)
+    packets_recv_ps: Mapped[float] = mapped_column(Float)
+    connections: Mapped[int] = mapped_column(Integer)
+    remote_ips: Mapped[int] = mapped_column(Integer)
+    new_remote_ips: Mapped[int] = mapped_column(Integer)
+    failed_logons: Mapped[int] = mapped_column(Integer)
+    simulated: Mapped[bool] = mapped_column(Boolean, default=False)   # test samples never teach the model
+    flagged: Mapped[bool] = mapped_column(Boolean, default=False)     # flagged samples never teach the model
+    risk: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    if_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    reasons: Mapped[str] = mapped_column(Text, default="[]")

@@ -10,3 +10,4 @@ dist/
 results/
 
 collector/decoy_state.json
+collector/seen_remote_ips.json

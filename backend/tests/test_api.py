@@ -7,6 +7,7 @@ os.environ["ENVIRONMENT"] = "production"
 os.environ["ADMIN_USERNAME"] = "admin"
 os.environ["ADMIN_PASSWORD"] = "test-password"
 os.environ["JWT_SECRET"] = "test-secret"
+os.environ["ANOMALY_MIN_SAMPLES"] = "30"
 
 from fastapi.testclient import TestClient
 
@@ -316,3 +317,161 @@ def test_manual_decoy_can_be_deleted_but_file_decoy_cannot():
     file_decoy = _decoy("Pinned.csv", location=r"C:\Decoys\Pinned.csv")
     assert client.delete(f"/api/decoys/{file_decoy['id']}", headers=AUTH).status_code == 409
     assert client.delete("/api/decoys/missing", headers=AUTH).status_code == 404
+
+
+# ---------------------------------------------------------------- anomaly AI (step 4)
+import random as _random
+
+
+def _normal_sample(rng, **over):
+    sent = rng.uniform(5_000, 40_000)
+    body = {"interval_seconds": 30, "bytes_sent_ps": sent, "bytes_recv_ps": sent * rng.uniform(4, 10), "packets_sent_ps": sent / 800,
+            "packets_recv_ps": sent / 200, "connections": rng.randint(8, 30), "remote_ips": rng.randint(4, 14),
+            "new_remote_ips": rng.choice([0, 0, 0, 1, 2]), "failed_logons": 0}
+    body.update(over)
+    return body
+
+
+def _metric(device_id, body, **extra):
+    return client.post("/api/metrics", headers=AUTH, json={"device_id": device_id, **body, **extra})
+
+
+def _anomaly_device(name, mac, learned=True, seed=7):
+    dev = client.post("/api/devices", headers=AUTH, json=device_body(mac=mac, ip="10.9.0.88", name=name)).json()
+    rng = _random.Random(seed)
+    last = None
+    for _ in range(31 if learned else 5):
+        last = _metric(dev["id"], _normal_sample(rng)).json()
+    return dev, last
+
+
+def _anomaly_row(device_id):
+    return next(r for r in client.get("/api/anomaly/devices", headers=AUTH).json() if r["device_id"] == device_id)
+
+
+def _anomaly_incidents(device_name):
+    return [i for i in client.get("/api/incidents", headers=AUTH).json() if i["title"] == f"Anomalous behavior: {device_name}"]
+
+
+def test_model_learns_first_then_goes_active():
+    dev, last = _anomaly_device("learner", "aa:bb:cc:00:44:01", learned=False)
+    assert last["status"] == "learning" and last["samples"] == 5 and last["needed"] == 30
+    assert _anomaly_row(dev["id"])["status"] == "learning"
+    rng = _random.Random(3)
+    for _ in range(25):
+        last = _metric(dev["id"], _normal_sample(rng)).json()
+    assert last["status"] == "learning" and last["samples"] == 30
+    last = _metric(dev["id"], _normal_sample(rng)).json()  # first sample judged by a trained model
+    assert last["status"] == "active" and last["flagged"] is False
+    row = _anomaly_row(dev["id"])
+    assert row["status"] == "active" and row["baseline"]["bytes_sent_ps"]["normal_max"] > 0 and row["trained_at"]
+
+
+def test_device_without_metrics_reports_no_data():
+    dev = client.post("/api/devices", headers=AUTH, json=device_body(mac="aa:bb:cc:00:44:02", ip="10.9.0.89", name="silent")).json()
+    assert _anomaly_row(dev["id"])["status"] == "no_data"
+
+
+def test_normal_behaviour_raises_no_incident():
+    dev, _ = _anomaly_device("calm", "aa:bb:cc:00:44:03", seed=11)
+    rng = _random.Random(12)
+    flagged = [_metric(dev["id"], _normal_sample(rng)).json()["flagged"] for _ in range(40)]
+    assert flagged.count(True) <= 1 and len(_anomaly_incidents("calm")) <= 1
+
+
+def test_upload_spike_is_flagged_with_explained_incident():
+    dev, _ = _anomaly_device("leaker", "aa:bb:cc:00:44:04")
+    before = _anomaly_row(dev["id"])["samples"]
+    result = _metric(dev["id"], _normal_sample(_random.Random(5), bytes_sent_ps=8_000_000.0)).json()
+    assert result["flagged"] is True and result["risk"] >= 85 and result["reasons"][0].startswith("Outbound traffic")
+    incident = _anomaly_incidents("leaker")[0]
+    assert incident["category"] == "Anomaly" and incident["mitre_technique"] == "T1041" and incident["device_id"] == dev["id"]
+    assert incident["severity"] == "critical" and incident["evidence"]["features"]["bytes_sent_ps"]["ratio"] > 50
+    assert _device(dev["id"])["status"] == "suspicious"
+    assert _anomaly_row(dev["id"])["samples"] == before  # the spike did not become part of "normal"
+    assert _anomaly_row(dev["id"])["flagged_24h"] == 1
+
+
+def test_scanning_and_password_guessing_are_flagged_with_their_own_technique():
+    dev, _ = _anomaly_device("scanner", "aa:bb:cc:00:44:05")
+    rng = _random.Random(6)
+    scan = _metric(dev["id"], _normal_sample(rng, connections=400, remote_ips=250, new_remote_ips=240)).json()
+    assert scan["flagged"] is True and any("never seen before" in r for r in scan["reasons"])
+    dev2, _ = _anomaly_device("guesser", "aa:bb:cc:00:44:06")
+    guess = _metric(dev2["id"], _normal_sample(rng, failed_logons=40)).json()
+    assert guess["flagged"] is True and "failed logons" in guess["reasons"][0]
+    assert _anomaly_incidents("guesser")[0]["mitre_technique"] == "T1110"
+
+
+def test_consecutive_spikes_extend_one_incident():
+    dev, _ = _anomaly_device("steady-leak", "aa:bb:cc:00:44:07")
+    rng = _random.Random(8)
+    first = _metric(dev["id"], _normal_sample(rng, bytes_sent_ps=6_000_000.0)).json()
+    second = _metric(dev["id"], _normal_sample(rng, bytes_sent_ps=9_000_000.0)).json()
+    assert first["incident_id"] == second["incident_id"]
+    incidents = _anomaly_incidents("steady-leak")
+    assert len(incidents) == 1 and incidents[0]["evidence"]["samples"] == 2
+    assert incidents[0]["evidence"]["features"]["bytes_sent_ps"]["value"] == 9_000_000.0  # worst reading kept
+
+
+def test_simulated_spike_has_its_own_labelled_incident_and_leaves_the_device_alone():
+    dev, _ = _anomaly_device("drill", "aa:bb:cc:00:44:08")
+    real = _metric(dev["id"], _normal_sample(_random.Random(9), bytes_sent_ps=7_000_000.0)).json()
+    test = _metric(dev["id"], _normal_sample(_random.Random(9), bytes_sent_ps=7_000_000.0), simulated=True).json()
+    assert test["flagged"] is True and test["incident_id"] != real["incident_id"]
+    by_id = {i["id"]: i for i in _anomaly_incidents("drill")}
+    assert by_id[test["incident_id"]]["evidence"]["simulated"] is True and "simulated" not in by_id[real["incident_id"]]["evidence"]
+    dev3, _ = _anomaly_device("drill-only", "aa:bb:cc:00:44:09")
+    _metric(dev3["id"], _normal_sample(_random.Random(9), bytes_sent_ps=7_000_000.0), simulated=True)
+    assert _device(dev3["id"])["status"] != "suspicious" and _anomaly_row(dev3["id"])["flagged_24h"] == 0
+
+
+def test_series_returns_points_with_flags_and_baseline():
+    dev, _ = _anomaly_device("charted", "aa:bb:cc:00:44:10")
+    _metric(dev["id"], _normal_sample(_random.Random(2), bytes_sent_ps=6_000_000.0))
+    series = client.get(f"/api/anomaly/devices/{dev['id']}/series?hours=3", headers=AUTH).json()
+    assert len(series["points"]) == 32 and series["baseline"]["connections"]["normal_max"] > 0
+    last = series["points"][-1]
+    assert last["flagged"] is True and last["reasons"] and last["t"].endswith("Z")
+    assert client.get("/api/anomaly/devices/nope/series", headers=AUTH).status_code == 404
+
+
+def test_marking_normal_relabels_samples_closes_incident_and_lets_the_model_learn_it():
+    dev, _ = _anomaly_device("backup-pc", "aa:bb:cc:00:44:11")
+    result = _metric(dev["id"], _normal_sample(_random.Random(4), bytes_sent_ps=6_000_000.0)).json()
+    before = _anomaly_row(dev["id"])["samples"]
+    done = client.post(f"/api/incidents/{result['incident_id']}/mark-normal", headers=AUTH).json()
+    assert done == {"status": "closed", "samples_relabelled": 1}
+    assert next(i for i in client.get("/api/incidents", headers=AUTH).json() if i["id"] == result["incident_id"])["status"] == "closed"
+    assert _anomaly_row(dev["id"])["samples"] == before + 1 and _anomaly_row(dev["id"])["flagged_24h"] == 0
+
+
+def test_mark_normal_rejects_other_incident_types_and_unknown_ids():
+    other = client.get("/api/incidents", headers=AUTH).json()
+    non_anomaly = next(i for i in other if i["category"] != "Anomaly")
+    assert client.post(f"/api/incidents/{non_anomaly['id']}/mark-normal", headers=AUTH).status_code == 409
+    assert client.post("/api/incidents/missing/mark-normal", headers=AUTH).status_code == 404
+
+
+def test_retrain_and_reset():
+    fresh = client.post("/api/devices", headers=AUTH, json=device_body(mac="aa:bb:cc:00:44:12", ip="10.9.0.91", name="newbie")).json()
+    assert client.post(f"/api/anomaly/devices/{fresh['id']}/retrain", headers=AUTH).status_code == 409
+    dev, _ = _anomaly_device("resettable", "aa:bb:cc:00:44:13")
+    trained = client.post(f"/api/anomaly/devices/{dev['id']}/retrain", headers=AUTH).json()
+    assert trained["samples"] == 31
+    assert client.post(f"/api/anomaly/devices/{dev['id']}/reset", headers=AUTH).json() == {"deleted": 31}
+    assert _anomaly_row(dev["id"])["status"] == "no_data"
+    assert client.post("/api/anomaly/devices/nope/retrain", headers=AUTH).status_code == 404
+
+
+def test_changing_the_sampling_interval_starts_a_separate_baseline():
+    dev, _ = _anomaly_device("shifter", "aa:bb:cc:00:44:14")
+    fast = _metric(dev["id"], _normal_sample(_random.Random(1), interval_seconds=10)).json()
+    assert fast["status"] == "learning" and fast["samples"] == 1
+
+
+def test_metric_validation():
+    dev = client.post("/api/devices", headers=AUTH, json=device_body(mac="aa:bb:cc:00:44:15", ip="10.9.0.92", name="valid")).json()
+    assert _metric(dev["id"], _normal_sample(_random.Random(1), bytes_sent_ps=-5)).status_code == 422
+    assert _metric(dev["id"], _normal_sample(_random.Random(1), interval_seconds=0)).status_code == 422
+    assert _metric("missing", _normal_sample(_random.Random(1))).status_code == 404

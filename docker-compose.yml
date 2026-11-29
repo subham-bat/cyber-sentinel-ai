@@ -24,6 +24,7 @@ services:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-change-me}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost}
       DEMO_SEED: ${DEMO_SEED:-false}
+      ANOMALY_MIN_SAMPLES: ${ANOMALY_MIN_SAMPLES:-200}
     depends_on:
       postgres:
         condition: service_healthy

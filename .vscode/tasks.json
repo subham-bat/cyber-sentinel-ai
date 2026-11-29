@@ -17,6 +17,17 @@
         "delete"
       ],
       "default": "read"
+    },
+    {
+      "id": "anomalyKind",
+      "type": "pickString",
+      "description": "Which abnormal behavior to simulate?",
+      "options": [
+        "exfil",
+        "scan",
+        "logons"
+      ],
+      "default": "exfil"
     }
   ],
   "tasks": [
@@ -93,6 +104,18 @@
       "label": "11. Run collector tests",
       "type": "shell",
       "command": "pip install pytest -q; python -m pytest -q -p no:cacheprovider collector/tests",
+      "problemMatcher": []
+    },
+    {
+      "label": "12. Anomaly AI status",
+      "type": "shell",
+      "command": "powershell -NoProfile -File scripts/test_anomaly.ps1 -Password ${input:adminPassword}",
+      "problemMatcher": []
+    },
+    {
+      "label": "13. Simulate anomaly (exfil / scan / logons)",
+      "type": "shell",
+      "command": "powershell -NoProfile -File scripts/simulate_anomaly.ps1 -Password ${input:adminPassword} -Kind ${input:anomalyKind}",
       "problemMatcher": []
     }
   ]

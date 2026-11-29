@@ -85,3 +85,39 @@ export type Decoy = {
   last_access_kind: "read" | "modified" | "deleted" | null;
   created_at: string;
 };
+
+export type FeatureBaseline = Record<string, { typical: number; normal_max: number }>;
+
+export type AnomalyDevice = {
+  device_id: string;
+  device_name: string;
+  ip_address: string;
+  network_name: string | null;
+  status: "no_data" | "learning" | "active" | "stale";
+  samples: number;
+  needed: number;
+  interval_seconds: number | null;
+  last_sample_at: string | null;
+  last_risk: number | null;
+  flagged_24h: number;
+  trained_at: string | null;
+  baseline: FeatureBaseline | null;
+};
+
+export type AnomalyPoint = {
+  t: string;
+  bytes_sent_ps: number;
+  bytes_recv_ps: number;
+  packets_sent_ps: number;
+  packets_recv_ps: number;
+  connections: number;
+  remote_ips: number;
+  new_remote_ips: number;
+  failed_logons: number;
+  risk: number | null;
+  flagged: boolean;
+  simulated: boolean;
+  reasons: string[];
+};
+
+export type AnomalySeries = { baseline: FeatureBaseline | null; points: AnomalyPoint[] };

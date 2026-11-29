@@ -12,6 +12,11 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:5173"
     demo_seed: bool = False
     device_online_seconds: int = 120
+    anomaly_min_samples: int = 200      # ordinary samples needed before a device's model goes live
+    anomaly_retrain_every: int = 100    # retrain after this many new ordinary samples
+    anomaly_train_days: int = 7         # only the most recent week of behaviour is learned from
+    anomaly_retention_days: int = 14    # samples older than this are deleted
+    anomaly_max_train: int = 5000
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

@@ -154,3 +154,14 @@ td small.path { display:block;max-width:300px;overflow:hidden;text-overflow:elli
 .activity-row { display:grid;grid-template-columns:4px minmax(0,1fr) auto 38px;gap:12px;align-items:center;padding:10px 18px;border-bottom:1px solid #18232b }
 .page-summary strong.bad { color:#e8757f }
 @media(max-width:1050px){.two-col{grid-template-columns:1fr}}
+
+/* ---- Anomaly AI ---- */
+.anomaly-row { grid-template-columns:minmax(0,1fr) auto auto }
+.progress { display:block;height:5px;margin-top:7px;border-radius:3px;background:#17232b;overflow:hidden }.progress i { display:block;height:100%;background:#4bb6c4 }
+.progress.big { height:8px;margin:0 0 8px }
+.learn-box { border:1px solid #2b3f46;border-radius:8px;background:#0f1b21;padding:12px 14px;margin-bottom:6px;font-size:12px;color:#9db0ba }
+.chart-box { height:220px }.chart-box.short { height:170px }
+.hours { display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end }
+.pad-note { padding:12px 16px }
+.evidence th { text-align:left;font-size:9px;letter-spacing:1px;color:#6e818f;padding:6px 8px;border-bottom:1px solid #1b272f }
+.evidence td { white-space:pre-wrap }

@@ -11,6 +11,7 @@ A security operations dashboard that monitors networks and devices, scores secur
 | Networks page (live counts, add network) | Working |
 | Devices page (filter, trust, rename, type, online status) | Working |
 | Collector (this PC + LAN ARP table, new devices, outbound traffic, failed Windows logons) | Working |
+| Anomaly AI page (per-device learned baseline + Isolation Forest on live collector telemetry, explains every alert, "Mark as normal" feedback) | Working |
 | Honeypots page + decoy files (planted bait files; detects open, change and delete with the program and account responsible; auto-restores) | Working |
 | Live Threats page (filters, evidence, investigate, contain, release) | Working |
 | Other sidebar tabs | Placeholders, marked "Not built yet" |
@@ -44,6 +45,12 @@ powershell -File scripts/test_decoys.ps1 -Action read     # or modify / delete
 ```
 
 Settings: `SENTINEL_DECOYS=0` turns decoys off, `SENTINEL_DECOY_DIR` moves the folder, `SENTINEL_DECOY_IGNORE=backupagent.exe` ignores a trusted program. Antivirus and the search indexer are ignored by default.
+
+## Anomaly AI
+
+The collector measures its own computer every interval (outbound/inbound traffic, connections, remote addresses, new addresses, failed logons) and sends it to the API. Each device learns its own normal from at least 200 ordinary samples (about 33 minutes at `SENTINEL_INTERVAL=10`, about 100 minutes at the default 30 s), then unusual intervals raise an "Anomalous behavior" incident that lists which measures broke their normal peak. Flagged and simulated intervals are never learned from. `SENTINEL_METRICS=0` turns telemetry off.
+
+Try it: VS Code task 12 shows learning progress; once the page says **Watching**, task 13 sends a simulated spike (marked simulated). On a false alarm use **Mark as normal** in Live Threats.
 
 ## Tests
 

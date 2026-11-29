@@ -1,6 +1,6 @@
 import ipaddress
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -158,3 +158,22 @@ class EventCreate(BaseModel):
     bytes_transferred: int = Field(default=0, ge=0)
     failed: bool = False
     metadata_json: dict = Field(default_factory=dict)
+
+
+Rate = Annotated[float, Field(ge=0, le=1e12)]
+Count = Annotated[int, Field(ge=0, le=10_000_000)]
+
+
+class MetricIn(BaseModel):
+    device_id: str
+    network_id: str | None = None
+    interval_seconds: int = Field(ge=1, le=3600)
+    bytes_sent_ps: Rate
+    bytes_recv_ps: Rate
+    packets_sent_ps: Rate
+    packets_recv_ps: Rate
+    connections: Count
+    remote_ips: Count
+    new_remote_ips: Count
+    failed_logons: Count
+    simulated: bool = False

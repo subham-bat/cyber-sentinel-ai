@@ -12,6 +12,7 @@ from .config import settings
 from .database import Base, engine, get_db
 from .decoy_logic import GROUP_WINDOW_MINUTES, KINDS, incident_title, merge_evidence, new_incident_fields
 from .migrate import ensure_columns
+from .anomaly import router as anomaly_router
 from .models import DecoyAsset, Device, Incident, IncidentStatus, Network, SecurityEvent, Severity
 from .risk import classify_risk, score_event
 from .schemas import (
@@ -36,6 +37,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title=settings.app_name, version="1.0.0", lifespan=lifespan)
+app.include_router(anomaly_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,

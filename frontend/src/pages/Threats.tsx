@@ -15,6 +15,11 @@ const FILTERS: { key: Filter; label: string }[] = [
 const matches = (i: IncidentDetail, f: Filter) =>
   f === "all" || (f === "active" ? i.status === "open" || i.status === "investigating" : i.status === f);
 
+const featureText = (v: unknown) =>
+  Object.entries(v as Record<string, { value: number; typical: number; normal_max: number; ratio: number }>)
+    .map(([name, f]) => `${name}: ${f.value} (normal peak ${f.normal_max}, ${f.ratio}x)`)
+    .join("\n");
+
 export default function ThreatsPage({ incidents, onChanged }: { incidents: IncidentDetail[]; onChanged: () => void }) {
   const [filter, setFilter] = useState<Filter>("active");
   const [severity, setSeverity] = useState("all");
@@ -36,6 +41,20 @@ export default function ThreatsPage({ incidents, onChanged }: { incidents: Incid
     setError(null);
     try {
       await apiSend("POST", `/api/incidents/${incident.id}/status`, { status });
+      onChanged();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Update failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const markNormal = async (incident: IncidentDetail) => {
+    if (!window.confirm("Mark this behavior as normal for the device?\n\nThe incident is closed and the Anomaly AI will learn this pattern as ordinary.")) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await apiSend("POST", `/api/incidents/${incident.id}/mark-normal`, {});
       onChanged();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Update failed");
@@ -120,7 +139,7 @@ export default function ThreatsPage({ incidents, onChanged }: { incidents: Incid
                 <table className="evidence">
                   <tbody>
                     {Object.entries(selected.evidence).map(([k, v]) => (
-                      <tr key={k}><td>{k}</td><td className="mono">{typeof v === "object" ? JSON.stringify(v) : String(v)}</td></tr>
+                      <tr key={k}><td>{k}</td><td className="mono">{k === "features" ? featureText(v) : typeof v === "object" ? JSON.stringify(v) : String(v)}</td></tr>
                     ))}
                   </tbody>
                 </table>
@@ -141,6 +160,9 @@ export default function ThreatsPage({ incidents, onChanged }: { incidents: Incid
                 )}
                 {selected.status === "contained" && (
                   <button disabled={busy} onClick={() => setStatus(selected, "closed", "Release the device and close this incident?")}>Release and close</button>
+                )}
+                {selected.category === "Anomaly" && (selected.status === "open" || selected.status === "investigating") && (
+                  <button disabled={busy} onClick={() => markNormal(selected)}>Mark as normal</button>
                 )}
                 {(selected.status === "contained" || selected.status === "closed") && (
                   <button disabled={busy} onClick={() => setStatus(selected, "investigating")}>Reopen</button>
