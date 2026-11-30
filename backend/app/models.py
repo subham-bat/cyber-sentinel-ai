@@ -30,6 +30,8 @@ class Network(Base):
     cidr: Mapped[str] = mapped_column(String(43))
     environment: Mapped[str] = mapped_column(String(40), default="office")
     status: Mapped[str] = mapped_column(String(20), default="healthy")
+    learning_started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    baseline_locked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     devices: Mapped[list["Device"]] = relationship(back_populates="network")
 
 
@@ -124,3 +126,52 @@ class MetricSample(Base):
     risk: Mapped[int | None] = mapped_column(Integer, nullable=True)
     if_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     reasons: Mapped[str] = mapped_column(Text, default="[]")
+
+
+class NetworkFlow(Base):
+    """A connection path between this host and a LAN peer on an administrative port (possible lateral movement)."""
+    __tablename__ = "network_flows"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    network_id: Mapped[str] = mapped_column(ForeignKey("networks.id"), index=True)
+    device_id: Mapped[str] = mapped_column(ForeignKey("devices.id"), index=True)       # the machine that observed it
+    peer_ip: Mapped[str] = mapped_column(String(45))
+    peer_device_id: Mapped[str | None] = mapped_column(ForeignKey("devices.id"), nullable=True)
+    direction: Mapped[str] = mapped_column(String(10))                                  # outbound | inbound
+    port: Mapped[int] = mapped_column(Integer)
+    service: Mapped[str] = mapped_column(String(40))
+    process: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    account: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    status: Mapped[str] = mapped_column(String(12), default="baseline")                # baseline | new | trusted
+    score: Mapped[int] = mapped_column(Integer, default=0)
+    signals: Mapped[str] = mapped_column(Text, default="[]")
+    hits: Mapped[int] = mapped_column(Integer, default=1)
+    simulated: Mapped[bool] = mapped_column(Boolean, default=False)
+    incident_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    first_seen: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc), index=True)
+    last_seen: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class ServiceRecord(Base):
+    """A network service (open port) seen on a device, with the evidence used to judge it."""
+    __tablename__ = "service_records"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    network_id: Mapped[str] = mapped_column(ForeignKey("networks.id"), index=True)
+    device_id: Mapped[str] = mapped_column(ForeignKey("devices.id"), index=True)
+    port: Mapped[int] = mapped_column(Integer)
+    service: Mapped[str] = mapped_column(String(40))
+    source: Mapped[str] = mapped_column(String(10), default="probe")                   # listen | probe
+    process: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    process_path: Mapped[str | None] = mapped_column(String(400), nullable=True)
+    title: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    has_login_form: Mapped[bool] = mapped_column(Boolean, default=False)
+    cert_problem: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    status: Mapped[str] = mapped_column(String(12), default="baseline")                # baseline | approved | unverified | suspicious
+    score: Mapped[int] = mapped_column(Integer, default=0)
+    signals: Mapped[str] = mapped_column(Text, default="[]")
+    note: Mapped[str] = mapped_column(String(200), default="")
+    simulated: Mapped[bool] = mapped_column(Boolean, default=False)
+    incident_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    first_seen: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
+    last_seen: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))

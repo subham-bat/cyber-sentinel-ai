@@ -475,3 +475,169 @@ def test_metric_validation():
     assert _metric(dev["id"], _normal_sample(_random.Random(1), bytes_sent_ps=-5)).status_code == 422
     assert _metric(dev["id"], _normal_sample(_random.Random(1), interval_seconds=0)).status_code == 422
     assert _metric("missing", _normal_sample(_random.Random(1))).status_code == 404
+
+
+# ----------------------------------------------------------------------------- step 5: lateral movement, rogue services
+
+def reg(mac, ip, name, trusted=True, network=None):
+    body = {"network_id": (network or NET)["id"], "name": name, "ip_address": ip, "mac_address": mac,
+            "device_type": "Laptop", "is_trusted": trusted}
+    return client.post("/api/devices", headers=AUTH, json=body).json()
+
+
+def post_flows(device, flows, simulated=False):
+    r = client.post("/api/flows", headers=AUTH, json={"device_id": device["id"], "simulated": simulated, "flows": flows})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def post_services(device, services, simulated=False):
+    r = client.post("/api/services", headers=AUTH, json={"device_id": device["id"], "simulated": simulated, "services": services})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def incident_by_id(incident_id):
+    return next(i for i in client.get("/api/incidents", headers=AUTH).json() if i["id"] == incident_id)
+
+
+def baseline_of(network):
+    return next(b for b in client.get("/api/network-baseline", headers=AUTH).json() if b["network_id"] == network["id"])
+
+
+LM = reg("AA:BB:CC:00:33:01", "10.9.0.30", "lm-host")
+PEERS = [reg(f"AA:BB:CC:00:33:{n:02x}", f"10.9.0.{n}", f"peer-{n}") for n in (31, 32, 33)]
+
+
+def test_flow_rejects_bad_ip_and_unknown_device():
+    bad = {"device_id": LM["id"], "flows": [{"direction": "outbound", "peer_ip": "not-an-ip", "port": 445}]}
+    assert client.post("/api/flows", headers=AUTH, json=bad).status_code == 422
+    missing = {"device_id": "nope", "flows": []}
+    assert client.post("/api/flows", headers=AUTH, json=missing).status_code == 404
+
+
+def test_paths_seen_while_learning_become_the_baseline():
+    assert baseline_of(NET)["waiting"] is True
+    first = post_flows(LM, [{"direction": "outbound", "peer_ip": "10.9.0.31", "port": 445, "process": "explorer.exe"}])
+    assert first["learning"] is True
+    assert first["results"][0]["status"] == "baseline" and first["results"][0]["incident_id"] is None
+    state = baseline_of(NET)
+    assert state["learning"] is True and state["paths"] == 1 and state["waiting"] is False
+    assert client.post(f"/api/network-baseline/{NET['id']}/finish", headers=AUTH).json()["learning"] is False
+
+
+def test_known_path_stays_normal_and_new_single_path_is_only_listed():
+    again = post_flows(LM, [{"direction": "outbound", "peer_ip": "10.9.0.31", "port": 445}])
+    assert again["results"][0]["status"] == "baseline"
+    new = post_flows(LM, [{"direction": "outbound", "peer_ip": "10.9.0.31", "port": 3389}])["results"][0]
+    assert new["status"] == "new" and new["score"] == 32 and new["incident_id"] is None
+    listed = [f for f in client.get("/api/lateral", headers=AUTH).json() if f["port"] == 3389 and not f["simulated"]]
+    assert listed and listed[0]["peer_name"] == "peer-31" and listed[0]["signals"][0]["points"] == 32
+
+
+def test_inbound_admin_connection_raises_an_incident_and_can_be_approved():
+    result = post_flows(LM, [{"direction": "inbound", "peer_ip": "10.9.0.32", "port": 445, "account": "CORP\\alice"}])["results"][0]
+    assert result["status"] == "new" and result["score"] == 40 and result["incident_id"]
+    incident = incident_by_id(result["incident_id"])
+    assert incident["category"] == "Lateral Movement" and incident["mitre_technique"] == "T1021.002"
+    assert "peer-32" in incident["title"] and incident["evidence"]["flows"][0]["peer"] == "peer-32"
+    approved = client.post(f"/api/incidents/{incident['id']}/approve", headers=AUTH)
+    assert approved.status_code == 200
+    assert incident_by_id(incident["id"])["status"] == "closed"
+    flow = next(f for f in client.get("/api/lateral", headers=AUTH).json() if f["peer_ip"] == "10.9.0.32" and f["port"] == 445)
+    assert flow["status"] == "trusted"
+
+
+def test_sweep_of_simulated_paths_is_one_incident_and_never_touches_the_device():
+    sweep = [{"direction": "outbound", "peer_ip": p["ip_address"], "port": 5985} for p in PEERS]
+    results = [post_flows(LM, [f], simulated=True)["results"][0] for f in sweep]
+    assert results[0]["incident_id"] is None and results[1]["incident_id"] is None  # 32 points each: only listed
+    third = results[2]
+    assert third["incident_id"] and third["score"] == 62  # 32 base + 30 sweep
+    incident = incident_by_id(third["incident_id"])
+    assert incident["title"] == "Lateral movement sweep from lm-host"
+    assert incident["evidence"]["simulated"] is True and incident["evidence"]["devices_reached"] == 3
+    again = post_flows(LM, [{"direction": "outbound", "peer_ip": "10.9.0.99", "port": 5985}], simulated=True)["results"][0]
+    assert again["incident_id"] == incident["id"]  # grouped into the same incident
+    lm = next(d for d in client.get("/api/devices", headers=AUTH).json() if d["id"] == LM["id"])
+    assert lm["status"] != "suspicious"
+
+
+def test_approve_is_refused_for_other_incident_types():
+    event = client.post("/api/events", headers=AUTH, json={
+        "network_id": NET["id"], "event_type": "malicious_domain", "failed": True, "bytes_transferred": 10 * 1024 * 1024}).json()
+    other = next(i for i in client.get("/api/incidents", headers=AUTH).json() if i["category"] == "Behavioral Detection")
+    assert event["risk_score"] >= 40
+    assert client.post(f"/api/incidents/{other['id']}/approve", headers=AUTH).status_code == 409
+    assert client.post("/api/incidents/nope/approve", headers=AUTH).status_code == 404
+
+
+def test_trust_path_closes_the_incident_when_every_path_in_it_is_trusted():
+    peer = reg("AA:BB:CC:00:33:41", "10.9.0.41", "peer-41")
+    result = post_flows(LM, [{"direction": "inbound", "peer_ip": peer["ip_address"], "port": 3389}])["results"][0]
+    assert result["score"] == 42 and result["incident_id"]
+    flow = next(f for f in client.get("/api/lateral", headers=AUTH).json() if f["peer_ip"] == "10.9.0.41")
+    assert client.post(f"/api/lateral/flows/{flow['id']}/trust", headers=AUTH).status_code == 200
+    assert incident_by_id(result["incident_id"])["status"] == "closed"
+    assert client.post("/api/lateral/flows/nope/trust", headers=AUTH).status_code == 404
+
+
+def test_listener_with_script_interpreter_is_suspicious_but_plain_service_is_only_unverified():
+    py = {"port": 8081, "source": "listen", "process": "python.exe",
+          "process_path": "C:\\Users\\sam\\AppData\\Local\\Programs\\Python\\python.exe"}
+    result = post_services(LM, [py])["results"][0]
+    assert result["status"] == "suspicious" and result["score"] == 40 and result["incident_id"]
+    incident = incident_by_id(result["incident_id"])
+    assert incident["category"] == "Rogue Infrastructure" and incident["title"] == "Suspicious service: lm-host:8081"
+    assert incident["evidence"]["service_id"] and "python.exe" in incident["evidence"]["process"]
+    plain = post_services(LM, [{"port": 8080, "source": "listen"}])["results"][0]
+    assert plain["status"] == "unverified" and plain["incident_id"] is None
+    same = post_services(LM, [py])["results"][0]
+    assert same["incident_id"] == result["incident_id"]  # re-seeing it does not raise a second incident
+
+
+def test_unapproved_device_with_login_page_and_bad_certificate():
+    rogue = reg("AA:BB:CC:00:33:51", "10.9.0.51", "unknown-10.9.0.51", trusted=False)
+    result = post_services(rogue, [{"port": 443, "title": "Corporate Sign in", "has_login_form": True, "cert_problem": "self_signed"}])["results"][0]
+    assert result["status"] == "suspicious" and result["score"] == 35 + 25 + 15
+    incident = incident_by_id(result["incident_id"])
+    assert incident["mitre_technique"] == "T1056.003"
+    texts = incident["evidence"]["signals"]
+    assert any("never approved" in t for t in texts) and any("username and password" in t for t in texts)
+    assert incident["evidence"]["page_title"] == "Corporate Sign in"
+
+
+def test_service_approve_and_forget():
+    rogue = reg("AA:BB:CC:00:33:52", "10.9.0.52", "unknown-10.9.0.52", trusted=False)
+    result = post_services(rogue, [{"port": 22}])["results"][0]
+    assert result["status"] == "suspicious"
+    sid = next(s["id"] for s in client.get("/api/services", headers=AUTH).json() if s["device_id"] == rogue["id"])
+    assert client.post(f"/api/services/{sid}/approve", headers=AUTH).json()["status"] == "approved"
+    assert incident_by_id(result["incident_id"])["status"] == "closed"
+    assert post_services(rogue, [{"port": 22}])["results"][0]["status"] == "approved"  # approved stays approved
+    assert client.delete(f"/api/services/{sid}", headers=AUTH).status_code == 204
+    assert client.delete(f"/api/services/{sid}", headers=AUTH).status_code == 404
+    assert client.post("/api/services/nope/approve", headers=AUTH).status_code == 404
+
+
+def test_services_list_puts_suspicious_first():
+    rows = client.get("/api/services", headers=AUTH).json()
+    assert rows and rows[0]["status"] == "suspicious"
+    ranks = {"suspicious": 0, "unverified": 1, "approved": 2, "baseline": 3}
+    assert [ranks[r["status"]] for r in rows] == sorted(ranks[r["status"]] for r in rows)
+
+
+def test_learning_window_on_a_second_network_and_relearn():
+    net = client.post("/api/networks", headers=AUTH, json={"name": "Learn LAN", "cidr": "10.8.0.0/24"}).json()
+    host = reg("AA:BB:CC:00:44:01", "10.8.0.10", "learn-host", network=net)
+    stranger = reg("AA:BB:CC:00:44:02", "10.8.0.20", "unknown-10.8.0.20", trusted=False, network=net)
+    answer = post_services(host, [{"port": 8080}, {"port": 5432}])
+    assert answer["learning"] is True and [r["status"] for r in answer["results"]] == ["baseline", "baseline"]
+    # an unapproved device is judged even during learning
+    assert post_services(stranger, [{"port": 22}])["results"][0]["status"] == "suspicious"
+    assert baseline_of(net)["services"] == 2
+    assert client.post(f"/api/network-baseline/{net['id']}/finish", headers=AUTH).json()["learning"] is False
+    assert post_services(host, [{"port": 9090}])["results"][0]["status"] == "unverified"  # new after learning
+    assert client.post(f"/api/network-baseline/{net['id']}/relearn", headers=AUTH).json()["learning"] is True
+    assert post_services(host, [{"port": 9091}])["results"][0]["status"] == "baseline"
+    assert client.post("/api/network-baseline/nope/finish", headers=AUTH).status_code == 404

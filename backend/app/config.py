@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     anomaly_train_days: int = 7         # only the most recent week of behaviour is learned from
     anomaly_retention_days: int = 14    # samples older than this are deleted
     anomaly_max_train: int = 5000
+    netwatch_learn_minutes: int = 60    # how long a network learns which paths and services are normal
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

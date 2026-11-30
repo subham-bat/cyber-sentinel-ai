@@ -165,3 +165,18 @@ td small.path { display:block;max-width:300px;overflow:hidden;text-overflow:elli
 .pad-note { padding:12px 16px }
 .evidence th { text-align:left;font-size:9px;letter-spacing:1px;color:#6e818f;padding:6px 8px;border-bottom:1px solid #1b272f }
 .evidence td { white-space:pre-wrap }
+
+/* ---- Step 5: lateral movement + rogue infrastructure ---- */
+.learning { display:flex;flex-direction:column;gap:8px }
+.learning-row { display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap }
+.learning-row button { border:1px solid #2b6570;background:#153039;color:#a8e2e8;border-radius:6px;padding:7px 12px;cursor:pointer;font-size:11px;white-space:nowrap }
+.learning-row button:disabled { opacity:.5;cursor:default }
+.graph-panel { margin-bottom:12px;padding-bottom:6px }
+.flow-graph { width:100%;max-height:340px;display:block }
+.graph-label { fill:#9db0ba;font-size:10px }
+.check { font-size:11px;color:#91a0aa;display:flex;align-items:center;gap:6px;cursor:pointer }
+.filters { display:flex;gap:8px;align-items:center;flex-wrap:wrap }.filters .check { margin-left:auto }
+tr.clickable { cursor:pointer }tr.clickable:hover td { background:#111b22 }
+.why-row td { background:#0d151b;padding:10px 16px }
+.path { display:block;margin-top:2px }
+.filters.pad { padding:14px 18px }

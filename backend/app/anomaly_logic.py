@@ -109,7 +109,7 @@ def assess(sample: dict, baseline: dict, model_says_unusual: bool) -> Assessment
         peak_ratio=round(peak, 1),
         peak_feature=peak_feature,
         features={f: {"value": round(float(sample[f]), 1), "typical": round(baseline[f]["typical"], 1),
-                      "normal_max": round(baseline[f]["normal_max"], 1), "ratio": round(spikes[f], 1)} for f in ordered},
+                      "normal_max": round(max(baseline[f]["normal_max"], FLOORS[f]), 1), "ratio": round(spikes[f], 1)} for f in ordered},
         reasons=[describe(f, float(sample[f]), baseline[f]["normal_max"], spikes[f]) for f in ordered],
         technique=MITRE[peak_feature],
     )

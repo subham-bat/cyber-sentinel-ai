@@ -15,6 +15,18 @@ const FILTERS: { key: Filter; label: string }[] = [
 const matches = (i: IncidentDetail, f: Filter) =>
   f === "all" || (f === "active" ? i.status === "open" || i.status === "investigating" : i.status === f);
 
+const APPROVABLE = ["Anomaly", "Lateral Movement", "Rogue Infrastructure"];
+const HIDDEN_EVIDENCE = new Set(["flow_ids", "service_id"]);
+
+const flowsText = (v: unknown) =>
+  (v as { peer: string; port: number; service: string; direction: string }[])
+    .map((f) => `${f.direction === "inbound" ? "from" : "to"} ${f.peer}:${f.port} (${f.service})`)
+    .join("\n");
+
+const evidenceText = (k: string, v: unknown) =>
+  k === "features" ? featureText(v) : k === "flows" ? flowsText(v) : k === "signals" && Array.isArray(v) ? v.join("\n")
+    : typeof v === "object" ? JSON.stringify(v) : String(v);
+
 const featureText = (v: unknown) =>
   Object.entries(v as Record<string, { value: number; typical: number; normal_max: number; ratio: number }>)
     .map(([name, f]) => `${name}: ${f.value} (normal peak ${f.normal_max}, ${f.ratio}x)`)
@@ -50,11 +62,15 @@ export default function ThreatsPage({ incidents, onChanged }: { incidents: Incid
   };
 
   const markNormal = async (incident: IncidentDetail) => {
-    if (!window.confirm("Mark this behavior as normal for the device?\n\nThe incident is closed and the Anomaly AI will learn this pattern as ordinary.")) return;
+    const anomaly = incident.category === "Anomaly";
+    const text = anomaly
+      ? "Mark this behavior as normal for the device?\n\nThe incident is closed and the Anomaly AI will learn this pattern as ordinary."
+      : "Approve this as expected?\n\nThe incident is closed and what it describes is added to the normal baseline, so it will not alert again.";
+    if (!window.confirm(text)) return;
     setBusy(true);
     setError(null);
     try {
-      await apiSend("POST", `/api/incidents/${incident.id}/mark-normal`, {});
+      await apiSend("POST", `/api/incidents/${incident.id}/${anomaly ? "mark-normal" : "approve"}`, {});
       onChanged();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Update failed");
@@ -138,8 +154,8 @@ export default function ThreatsPage({ incidents, onChanged }: { incidents: Incid
               {Object.keys(selected.evidence).length ? (
                 <table className="evidence">
                   <tbody>
-                    {Object.entries(selected.evidence).map(([k, v]) => (
-                      <tr key={k}><td>{k}</td><td className="mono">{k === "features" ? featureText(v) : typeof v === "object" ? JSON.stringify(v) : String(v)}</td></tr>
+                    {Object.entries(selected.evidence).filter(([k]) => !HIDDEN_EVIDENCE.has(k)).map(([k, v]) => (
+                      <tr key={k}><td>{k}</td><td className="mono">{evidenceText(k, v)}</td></tr>
                     ))}
                   </tbody>
                 </table>
@@ -161,7 +177,7 @@ export default function ThreatsPage({ incidents, onChanged }: { incidents: Incid
                 {selected.status === "contained" && (
                   <button disabled={busy} onClick={() => setStatus(selected, "closed", "Release the device and close this incident?")}>Release and close</button>
                 )}
-                {selected.category === "Anomaly" && (selected.status === "open" || selected.status === "investigating") && (
+                {APPROVABLE.includes(selected.category) && (selected.status === "open" || selected.status === "investigating") && (
                   <button disabled={busy} onClick={() => markNormal(selected)}>Mark as normal</button>
                 )}
                 {(selected.status === "contained" || selected.status === "closed") && (

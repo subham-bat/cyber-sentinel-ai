@@ -28,6 +28,28 @@
         "logons"
       ],
       "default": "exfil"
+    },
+    {
+      "id": "lateralKind",
+      "type": "pickString",
+      "description": "Which lateral-movement test?",
+      "options": [
+        "inbound",
+        "rdp",
+        "sweep"
+      ],
+      "default": "inbound"
+    },
+    {
+      "id": "rogueKind",
+      "type": "pickString",
+      "description": "Which rogue-service test?",
+      "options": [
+        "listener",
+        "login",
+        "newdevice"
+      ],
+      "default": "listener"
     }
   ],
   "tasks": [
@@ -116,6 +138,18 @@
       "label": "13. Simulate anomaly (exfil / scan / logons)",
       "type": "shell",
       "command": "powershell -NoProfile -File scripts/simulate_anomaly.ps1 -Password ${input:adminPassword} -Kind ${input:anomalyKind}",
+      "problemMatcher": []
+    },
+    {
+      "label": "14. Simulate lateral movement (rdp / inbound / sweep)",
+      "type": "shell",
+      "command": "powershell -NoProfile -File scripts/simulate_lateral.ps1 -Password ${input:adminPassword} -Kind ${input:lateralKind}",
+      "problemMatcher": []
+    },
+    {
+      "label": "15. Simulate rogue service (listener / login / newdevice)",
+      "type": "shell",
+      "command": "powershell -NoProfile -File scripts/simulate_rogue.ps1 -Password ${input:adminPassword} -Kind ${input:rogueKind}",
       "problemMatcher": []
     }
   ]

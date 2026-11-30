@@ -18,6 +18,10 @@ Config via environment variables:
   SENTINEL_INTERVAL  seconds between scans         (default 30)
   SENTINEL_METRICS   1 to send behaviour metrics for Anomaly AI, 0 to turn off  (default 1)
                      (a shorter SENTINEL_INTERVAL, e.g. 10, lets the model finish learning sooner)
+  SENTINEL_LATERAL   1 to watch connections to/from other LAN devices on admin ports (SMB, RDP, SSH...)  (default 1)
+  SENTINEL_SERVICES  1 to report the network services this computer offers                  (default 1)
+  SENTINEL_PROBE     1 to check what other LAN devices offer (a few TCP connects + one page fetch each, every
+                     SENTINEL_PROBE_EVERY seconds, default 600). Only your own LAN. 0 turns it off   (default 1)
   SENTINEL_DECOYS    1 to plant and watch decoy files, 0 to turn off  (default 1)
   SENTINEL_DECOY_DIR folder for the decoys         (default ~/Documents/Sentinel_Decoys)
   SENTINEL_DECOY_INTERVAL  seconds between decoy checks   (default 5)
@@ -43,6 +47,7 @@ import psutil
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from decoys import DecoyManager, enable_file_auditing, read_audit_events  # noqa: E402
 from metrics import SeenStore, Sampler  # noqa: E402
+from netwatch import FlowWatcher, ListenWatcher, Prober, recent_network_logons  # noqa: E402
 
 API = os.environ.get("SENTINEL_API", "http://localhost:8000").rstrip("/")
 USER = os.environ.get("SENTINEL_USER", "admin")
@@ -53,6 +58,10 @@ INTERVAL = int(os.environ.get("SENTINEL_INTERVAL", "30"))
 MIN_TRAFFIC_BYTES = 1 * 1024 * 1024  # only report intervals with >= 1 MB outbound
 METRICS_ENABLED = os.environ.get("SENTINEL_METRICS", "1") != "0"
 SEEN_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "seen_remote_ips.json")
+LATERAL_ENABLED = os.environ.get("SENTINEL_LATERAL", "1") != "0"
+SERVICES_ENABLED = os.environ.get("SENTINEL_SERVICES", "1") != "0"
+PROBE_ENABLED = os.environ.get("SENTINEL_PROBE", "1") != "0"
+PROBE_EVERY = int(os.environ.get("SENTINEL_PROBE_EVERY", "600"))
 DECOYS_ENABLED = os.environ.get("SENTINEL_DECOYS", "1") != "0"
 DECOY_DIR = os.environ.get("SENTINEL_DECOY_DIR") or os.path.join(os.path.expanduser("~"), "Documents", "Sentinel_Decoys")
 DECOY_INTERVAL = int(os.environ.get("SENTINEL_DECOY_INTERVAL", "5"))
@@ -199,6 +208,75 @@ class DecoyWatcher:
             log(f"decoys: restored clean copy of {decoy.name}")
 
 
+class NetWatch:
+    """Lateral-movement paths, services this computer offers, and (optionally) what other LAN devices offer."""
+
+    def __init__(self, client: Client, network_id: str, host_id: str) -> None:
+        self.client, self.network_id, self.host_id = client, network_id, host_id
+        self.flows = FlowWatcher(psutil) if LATERAL_ENABLED else None
+        self.listeners = ListenWatcher(psutil) if SERVICES_ENABLED else None
+        self.prober = Prober() if SERVICES_ENABLED and PROBE_ENABLED else None
+        self.next_probe = time.time() + 20
+        self.logged_ok = False
+        if self.flows:
+            log("lateral movement: watching connections to other LAN devices on admin ports")
+        if self.listeners:
+            log("services: reporting what this computer offers to the network" + (f"; probing LAN devices every {PROBE_EVERY}s" if self.prober else ""))
+
+    def tick(self) -> None:
+        if self.flows:
+            self.send_flows()
+        if self.listeners:
+            services = self.listeners.poll()
+            if services is not None:
+                try:
+                    self.send_services(self.host_id, services, "this computer")
+                except (urllib.error.URLError, OSError):
+                    self.listeners.last_key = None  # send it again at the next tick
+                    raise
+
+    def send_flows(self) -> None:
+        batch = self.flows.poll()
+        if not batch:
+            return
+        if any(f["direction"] == "inbound" for f in batch):
+            accounts = recent_network_logons(platform.system())
+            for f in batch:
+                if f["direction"] == "inbound" and f["peer_ip"] in accounts:
+                    f["account"] = accounts[f["peer_ip"]]
+        try:
+            answer = self.client.request("POST", "/api/flows", {"device_id": self.host_id, "flows": batch})
+        except (urllib.error.URLError, OSError):
+            self.flows.retry(batch)
+            raise
+        for flow, result in zip(batch, answer.get("results", [])):
+            if result["status"] == "new":
+                arrow = "->" if flow["direction"] == "outbound" else "<-"
+                log(f"LATERAL PATH {arrow} {flow['peer_ip']}:{flow['port']} new, risk {result['score']}"
+                    + (" -> INCIDENT" if result.get("incident_id") else " (listed for review)"))
+            elif answer.get("learning"):
+                log(f"lateral movement: learned path {flow['peer_ip']}:{flow['port']} ({flow['direction']})")
+
+    def send_services(self, device_id: str, services: list[dict], label: str) -> None:
+        answer = self.client.request("POST", "/api/services", {"device_id": device_id, "services": services})
+        for service, result in zip(services, answer.get("results", [])):
+            if result["status"] in ("suspicious", "unverified"):
+                log(f"SERVICE {result['status'].upper()}: {label} port {service['port']}"
+                    f"{' (' + service['process'] + ')' if service.get('process') else ''} risk {result['score']}")
+        if not self.logged_ok:
+            self.logged_ok = True
+            log(f"services: {len(services)} reported for {label}" + (" (learning what is normal)" if answer.get("learning") else ""))
+
+    def probe_lan(self, visible_ips: set[str]) -> None:
+        if not self.prober or time.time() < self.next_probe:
+            return
+        self.next_probe = time.time() + PROBE_EVERY
+        devices = self.client.request("GET", f"/api/devices?network_id={self.network_id}")
+        targets = {d["ip_address"]: d for d in devices if d["ip_address"] in visible_ips and d["id"] != self.host_id}
+        for ip, services in self.prober.probe_many(targets).items():
+            self.send_services(targets[ip]["id"], services, ip)
+
+
 def main() -> int:
     if not PASSWORD:
         print("Set SENTINEL_PASSWORD (the ADMIN_PASSWORD from .env).", file=sys.stderr)
@@ -234,16 +312,20 @@ def main() -> int:
 
     watcher = DecoyWatcher(client, network_id, host_id) if DECOYS_ENABLED else None
     sampler = Sampler(psutil, SeenStore(SEEN_PATH)) if METRICS_ENABLED else None
+    netwatch = NetWatch(client, network_id, host_id) if (LATERAL_ENABLED or SERVICES_ENABLED) else None
     pending_failed = 0
     last_metrics_log = 0
     next_scan = time.time() + INTERVAL
+    fast_tick = bool(watcher or netwatch)
     while True:
-        time.sleep(DECOY_INTERVAL if watcher else INTERVAL)
+        time.sleep(DECOY_INTERVAL if fast_tick else INTERVAL)
         try:
             if watcher:
                 watcher.poll()
-                if time.time() < next_scan:
-                    continue
+            if netwatch:
+                netwatch.tick()
+            if fast_tick and time.time() < next_scan:
+                continue
             next_scan = time.time() + INTERVAL
 
             # 0) heartbeat: keeps "online" status and IPs current for everything we can see
@@ -251,6 +333,8 @@ def main() -> int:
             beat = [{"mac_address": mac, "ip_address": ip} for mac, ip in seen.items()]
             beat.append({"mac_address": local_mac(), "ip_address": local_ip()})
             client.request("POST", "/api/devices/heartbeat", {"devices": beat})
+            if netwatch:
+                netwatch.probe_lan(set(seen.values()))
 
             # 1) new devices on the LAN
             for mac, ip in seen.items():

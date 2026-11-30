@@ -177,3 +177,41 @@ class MetricIn(BaseModel):
     new_remote_ips: Count
     failed_logons: Count
     simulated: bool = False
+
+
+class FlowIn(BaseModel):
+    direction: Literal["outbound", "inbound"]
+    peer_ip: str = Field(max_length=45)
+    port: int = Field(ge=1, le=65535)
+    process: str | None = Field(default=None, max_length=120)
+    account: str | None = Field(default=None, max_length=120)
+
+    @field_validator("peer_ip")
+    @classmethod
+    def valid_ip(cls, value: str) -> str:
+        try:
+            return str(ipaddress.ip_address(value.strip()))
+        except ValueError as exc:
+            raise ValueError("peer_ip must be an IP address") from exc
+
+
+class FlowBatch(BaseModel):
+    device_id: str
+    simulated: bool = False
+    flows: list[FlowIn] = Field(max_length=200)
+
+
+class ServiceIn(BaseModel):
+    port: int = Field(ge=1, le=65535)
+    source: Literal["listen", "probe"] = "probe"
+    process: str | None = Field(default=None, max_length=120)
+    process_path: str | None = Field(default=None, max_length=400)
+    title: str | None = Field(default=None, max_length=200)
+    has_login_form: bool = False
+    cert_problem: Literal["self_signed", "expired", "untrusted_issuer"] | None = None
+
+
+class ServiceBatch(BaseModel):
+    device_id: str
+    simulated: bool = False
+    services: list[ServiceIn] = Field(max_length=100)

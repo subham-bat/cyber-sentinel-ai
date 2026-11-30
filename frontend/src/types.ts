@@ -121,3 +121,63 @@ export type AnomalyPoint = {
 };
 
 export type AnomalySeries = { baseline: FeatureBaseline | null; points: AnomalyPoint[] };
+
+export type Signal = { text: string; points: number; category?: string };
+
+export type BaselineState = {
+  network_id: string;
+  network_name: string;
+  waiting: boolean;
+  learning: boolean;
+  started_at: string | null;
+  ends_at: string | null;
+  minutes: number;
+  paths: number;
+  services: number;
+};
+
+export type Flow = {
+  id: string;
+  device_id: string;
+  device_name: string | null;
+  device_ip: string | null;
+  peer_ip: string;
+  peer_name: string | null;
+  direction: "outbound" | "inbound";
+  port: number;
+  service: string;
+  process: string | null;
+  account: string | null;
+  status: "baseline" | "new" | "trusted";
+  score: number;
+  signals: Signal[];
+  hits: number;
+  simulated: boolean;
+  incident_id: string | null;
+  first_seen: string;
+  last_seen: string;
+};
+
+export type ServiceRec = {
+  id: string;
+  device_id: string;
+  device_name: string | null;
+  device_ip: string | null;
+  device_trusted: boolean | null;
+  port: number;
+  service: string;
+  source: "listen" | "probe";
+  process: string | null;
+  process_path: string | null;
+  title: string | null;
+  has_login_form: boolean;
+  cert_problem: "self_signed" | "expired" | "untrusted_issuer" | null;
+  status: "baseline" | "approved" | "unverified" | "suspicious";
+  score: number;
+  signals: Signal[];
+  note: string;
+  simulated: boolean;
+  incident_id: string | null;
+  first_seen: string;
+  last_seen: string;
+};

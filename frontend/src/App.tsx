@@ -16,6 +16,8 @@ import DevicesPage from "./pages/Devices";
 import ThreatsPage from "./pages/Threats";
 import HoneypotsPage from "./pages/Honeypots";
 import AnomalyPage from "./pages/Anomaly";
+import LateralPage from "./pages/Lateral";
+import RoguePage from "./pages/Rogue";
 
 const emptyDashboard: DashboardData = {
   totals: { networks: 0, devices: 0, active_incidents: 0, decoys: 0 },
@@ -258,6 +260,10 @@ function App() {
           <ThreatsPage incidents={incidents} onChanged={refresh} />
         ) : active === "Anomaly AI" ? (
           <AnomalyPage onChanged={refresh} />
+        ) : active === "Lateral Movement" ? (
+          <LateralPage onChanged={refresh} />
+        ) : active === "Anti-Honeypot" ? (
+          <RoguePage onChanged={refresh} />
         ) : active === "Honeypots" ? (
           <HoneypotsPage decoys={decoys} networks={networks} incidents={incidents} onChanged={refresh} />
         ) : (
