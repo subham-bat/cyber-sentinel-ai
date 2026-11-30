@@ -28,7 +28,7 @@ $body = @{
 }
 switch ($Kind) {
   "exfil"  { $body.bytes_sent_ps = [math]::Max(40 * $b.bytes_sent_ps.normal_max, 5MB) }
-  "scan"   { $body.connections = [math]::Max(8 * $b.connections.normal_max, 150); $body.remote_ips = [math]::Max(8 * $b.remote_ips.normal_max, 80); $body.new_remote_ips = 60 }
+  "scan"   { $body.connections = [int][math]::Ceiling([math]::Max(8 * $b.connections.normal_max, 150)); $body.remote_ips = [int][math]::Ceiling([math]::Max(8 * $b.remote_ips.normal_max, 80)); $body.new_remote_ips = 60 }
   "logons" { $body.failed_logons = 25 }
 }
 $r = Invoke-RestMethod -Method Post "$Api/api/metrics" -Headers $h -ContentType "application/json" -Body ($body | ConvertTo-Json)
@@ -36,3 +36,4 @@ $r = Invoke-RestMethod -Method Post "$Api/api/metrics" -Headers $h -ContentType 
 "Flagged: $($r.flagged)   Risk: $($r.risk)"
 $r.reasons | ForEach-Object { "  - $_" }
 "Open Live Threats (a simulated Anomaly incident) and the Anomaly AI page (amber dot)."
+
