@@ -176,6 +176,7 @@ def ingest_flows(payload: FlowBatch, db: Session = Depends(get_db), _user: str =
             if a.incident:
                 incident = raise_flow_incident(db, device, peer, flow, a, recent, now)
         db.add(flow)
+        db.flush()  # the session has autoflush off: later paths in this batch must see this one
         results.append({"peer_ip": f.peer_ip, "port": f.port, "status": flow.status, "score": flow.score,
                         "incident_id": incident.id if incident else None})
     db.commit()
@@ -214,6 +215,7 @@ def trust_flow(flow_id: str, db: Session = Depends(get_db), _user: str = Depends
     if not flow:
         raise HTTPException(status_code=404, detail="Path not found")
     flow.status = "trusted"
+    db.flush()
     incident = db.get(Incident, flow.incident_id) if flow.incident_id else None
     if incident:
         ids = json.loads(incident.evidence or "{}").get("flow_ids", [])
@@ -299,6 +301,7 @@ def ingest_services(payload: ServiceBatch, db: Session = Depends(get_db), _user:
             rec.status = "suspicious" if a.suspicious else "unverified"
             if a.suspicious and (before_status != "suspicious" or a.score > before_score or is_new):
                 incident = raise_service_incident(db, device, rec, a, now)
+        db.flush()
         results.append({"port": s.port, "status": rec.status, "score": rec.score,
                         "incident_id": incident.id if incident else rec.incident_id})
     db.commit()

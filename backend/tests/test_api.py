@@ -505,8 +505,8 @@ def baseline_of(network):
     return next(b for b in client.get("/api/network-baseline", headers=AUTH).json() if b["network_id"] == network["id"])
 
 
-LM = reg("AA:BB:CC:00:33:01", "10.9.0.30", "lm-host")
-PEERS = [reg(f"AA:BB:CC:00:33:{n:02x}", f"10.9.0.{n}", f"peer-{n}") for n in (31, 32, 33)]
+LM = reg("AA:BB:CC:05:33:01", "10.9.0.30", "lm-host")
+PEERS = [reg(f"AA:BB:CC:05:33:{n:02x}", f"10.9.0.{n}", f"peer-{n}") for n in (31, 32, 33)]
 
 
 def test_flow_rejects_bad_ip_and_unknown_device():
@@ -573,7 +573,7 @@ def test_approve_is_refused_for_other_incident_types():
 
 
 def test_trust_path_closes_the_incident_when_every_path_in_it_is_trusted():
-    peer = reg("AA:BB:CC:00:33:41", "10.9.0.41", "peer-41")
+    peer = reg("AA:BB:CC:05:33:41", "10.9.0.41", "peer-41")
     result = post_flows(LM, [{"direction": "inbound", "peer_ip": peer["ip_address"], "port": 3389}])["results"][0]
     assert result["score"] == 42 and result["incident_id"]
     flow = next(f for f in client.get("/api/lateral", headers=AUTH).json() if f["peer_ip"] == "10.9.0.41")
@@ -597,7 +597,7 @@ def test_listener_with_script_interpreter_is_suspicious_but_plain_service_is_onl
 
 
 def test_unapproved_device_with_login_page_and_bad_certificate():
-    rogue = reg("AA:BB:CC:00:33:51", "10.9.0.51", "unknown-10.9.0.51", trusted=False)
+    rogue = reg("AA:BB:CC:05:33:51", "10.9.0.51", "unknown-10.9.0.51", trusted=False)
     result = post_services(rogue, [{"port": 443, "title": "Corporate Sign in", "has_login_form": True, "cert_problem": "self_signed"}])["results"][0]
     assert result["status"] == "suspicious" and result["score"] == 35 + 25 + 15
     incident = incident_by_id(result["incident_id"])
@@ -608,7 +608,7 @@ def test_unapproved_device_with_login_page_and_bad_certificate():
 
 
 def test_service_approve_and_forget():
-    rogue = reg("AA:BB:CC:00:33:52", "10.9.0.52", "unknown-10.9.0.52", trusted=False)
+    rogue = reg("AA:BB:CC:05:33:52", "10.9.0.52", "unknown-10.9.0.52", trusted=False)
     result = post_services(rogue, [{"port": 22}])["results"][0]
     assert result["status"] == "suspicious"
     sid = next(s["id"] for s in client.get("/api/services", headers=AUTH).json() if s["device_id"] == rogue["id"])
@@ -629,8 +629,8 @@ def test_services_list_puts_suspicious_first():
 
 def test_learning_window_on_a_second_network_and_relearn():
     net = client.post("/api/networks", headers=AUTH, json={"name": "Learn LAN", "cidr": "10.8.0.0/24"}).json()
-    host = reg("AA:BB:CC:00:44:01", "10.8.0.10", "learn-host", network=net)
-    stranger = reg("AA:BB:CC:00:44:02", "10.8.0.20", "unknown-10.8.0.20", trusted=False, network=net)
+    host = reg("AA:BB:CC:06:44:01", "10.8.0.10", "learn-host", network=net)
+    stranger = reg("AA:BB:CC:06:44:02", "10.8.0.20", "unknown-10.8.0.20", trusted=False, network=net)
     answer = post_services(host, [{"port": 8080}, {"port": 5432}])
     assert answer["learning"] is True and [r["status"] for r in answer["results"]] == ["baseline", "baseline"]
     # an unapproved device is judged even during learning
@@ -641,3 +641,15 @@ def test_learning_window_on_a_second_network_and_relearn():
     assert client.post(f"/api/network-baseline/{net['id']}/relearn", headers=AUTH).json()["learning"] is True
     assert post_services(host, [{"port": 9091}])["results"][0]["status"] == "baseline"
     assert client.post("/api/network-baseline/nope/finish", headers=AUTH).status_code == 404
+
+
+def test_one_batch_with_several_paths_counts_them_together():
+    """The collector sends every new path of a poll in one request, so the sweep rule must work inside a batch."""
+    batch_host = reg("AA:BB:CC:05:33:60", "10.9.0.60", "batch-host")
+    flows = [{"direction": "outbound", "peer_ip": p["ip_address"], "port": 5985} for p in PEERS]
+    results = post_flows(batch_host, flows, simulated=True)["results"]
+    assert [r["incident_id"] is None for r in results] == [True, True, False]
+    assert results[2]["score"] == 62
+    assert incident_by_id(results[2]["incident_id"])["title"] == "Lateral movement sweep from batch-host"
+    twice = post_services(batch_host, [{"port": 7001}, {"port": 7002}], simulated=True)["results"]
+    assert [r["status"] for r in twice] == ["unverified", "unverified"]
